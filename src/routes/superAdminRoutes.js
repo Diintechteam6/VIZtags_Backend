@@ -1,0 +1,20 @@
+const express = require('express');
+const router = express.Router();
+const superAdminController = require('../controllers/superAdminController');
+const { protect, authorize } = require('../middleware/auth');
+
+router.use(protect, authorize('superadmin'));
+
+router.get('/dashboard', superAdminController.getDashboard);
+router.post('/admins', superAdminController.createAdmin);
+router.get('/admins', superAdminController.listAdmins);
+router.patch('/admins/:id', superAdminController.updateAdmin);
+router.get('/clients', superAdminController.listClients);
+router.post('/clients', superAdminController.createClient);
+router.patch('/clients/:id', superAdminController.updateClient);
+router.patch('/clients/:id/status', superAdminController.updateClientStatus);
+router.get('/settings', superAdminController.getPlatformSettings);
+router.put('/settings', superAdminController.updatePlatformSettings);
+router.get('/audit-logs', superAdminController.getSystemAuditLogs);
+
+module.exports = router;

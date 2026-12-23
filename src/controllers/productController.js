@@ -1,0 +1,232 @@
+const Product = require('../models/Product');
+const RfidTag = require('../models/RfidTag');
+const InventoryTransaction = require('../models/InventoryTransaction');
+const { logAudit } = require('../utils/auditLogger');
+
+// POST /api/v1/products
+exports.createProduct = async (req, res, next) => {
+  try {
+    const {
+      productName,
+      SKU,
+      productCode,
+      categoryId,
+      description,
+      costPrice,
+      sellingPrice,
+      totalQuantity = 0,
+      lowStockThreshold = 10,
+      locationId,
+    } = req.body;
+
+    if (!productName || !SKU) {
+      return res.status(400).json({ success: false, message: 'productName and SKU are required' });
+    }
+
+    const product = await Product.create({
+      clientId: req.clientId,
+      productName,
+      SKU,
+      productCode,
+      categoryId: categoryId || null,
+      description,
+      costPrice: costPrice || 0,
+      sellingPrice: sellingPrice || 0,
+      totalQuantity: Number(totalQuantity) || 0,
+      lowStockThreshold: Number(lowStockThreshold) || 10,
+      locationId: locationId || null,
+    });
+
+    if (product.totalQuantity > 0) {
+      await InventoryTransaction.create({
+        clientId: req.clientId,
+        productId: product._id,
+        locationId: product.locationId,
+        transactionType: 'stock_in',
+        quantity: product.totalQuantity,
+        previousQuantity: 0,
+        newQuantity: product.totalQuantity,
+        reference: 'INITIAL_STOCK',
+        performedBy: req.user._id,
+        remarks: 'Initial stock on product creation',
+      });
+    }
+
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'CREATE_PRODUCT',
+      module: 'products',
+      entityId: product._id,
+      details: { productName: product.productName, SKU: product.SKU },
+    });
+
+    const populated = await Product.findById(product._id).populate('categoryId', 'categoryName');
+    res.status(201).json({ success: true, product: populated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/products
+exports.getProducts = async (req, res, next) => {
+  try {
+    const { status = 'active', categoryId, tagged } = req.query;
+    const filter = { clientId: req.clientId };
+    if (status !== 'all') filter.status = status;
+    if (categoryId) filter.categoryId = categoryId;
+
+    const products = await Product.find(filter)
+      .populate('categoryId', 'categoryName')
+      .populate('locationId', 'locationName')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    // Attach active RFID tags count & EPCs for each product
+    const productIds = products.map((p) => p._id);
+    const activeTags = await RfidTag.find({
+      clientId: req.clientId,
+      productId: { $in: productIds },
+      status: 'active',
+    }).select('productId EPC tagType assignedAt');
+
+    const tagsByProduct = {};
+    activeTags.forEach((tag) => {
+      const pid = tag.productId.toString();
+      if (!tagsByProduct[pid]) tagsByProduct[pid] = [];
+      tagsByProduct[pid].push(tag);
+    });
+
+    let enriched = products.map((p) => ({
+      ...p,
+      activeTags: tagsByProduct[p._id.toString()] || [],
+      isTagged: (tagsByProduct[p._id.toString()] || []).length > 0,
+    }));
+
+    if (tagged === 'true') enriched = enriched.filter((p) => p.isTagged);
+    if (tagged === 'false') enriched = enriched.filter((p) => !p.isTagged);
+
+    res.json({ success: true, products: enriched });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/products/search?q=...
+exports.searchProducts = async (req, res, next) => {
+  try {
+    const q = (req.query.q || '').trim();
+    const filter = { clientId: req.clientId, status: 'active' };
+    if (q) {
+      filter.$or = [
+        { productName: { $regex: q, $options: 'i' } },
+        { SKU: { $regex: q, $options: 'i' } },
+        { productCode: { $regex: q, $options: 'i' } },
+      ];
+    }
+
+    const products = await Product.find(filter)
+      .populate('categoryId', 'categoryName')
+      .limit(50)
+      .sort({ productName: 1 });
+
+    res.json({ success: true, products });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/products/:id
+exports.getProductById = async (req, res, next) => {
+  try {
+    const product = await Product.findOne({ _id: req.params.id, clientId: req.clientId })
+      .populate('categoryId', 'categoryName')
+      .populate('locationId', 'locationName');
+
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+
+    const [tags, transactions] = await Promise.all([
+      RfidTag.find({ clientId: req.clientId, productId: product._id }).sort({ createdAt: -1 }),
+      InventoryTransaction.find({ clientId: req.clientId, productId: product._id })
+        .populate('performedBy', 'name email')
+        .sort({ createdAt: -1 })
+        .limit(20),
+    ]);
+
+    res.json({ success: true, product, tags, transactions });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/products/:id
+exports.updateProduct = async (req, res, next) => {
+  try {
+    const product = await Product.findOne({ _id: req.params.id, clientId: req.clientId });
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+
+    const allowed = [
+      'productName',
+      'SKU',
+      'productCode',
+      'categoryId',
+      'description',
+      'costPrice',
+      'sellingPrice',
+      'lowStockThreshold',
+      'locationId',
+      'status',
+    ];
+    allowed.forEach((field) => {
+      if (req.body[field] !== undefined) {
+        product[field] = req.body[field] === '' && field === 'categoryId' ? null : req.body[field];
+      }
+    });
+
+    await product.save();
+
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'UPDATE_PRODUCT',
+      module: 'products',
+      entityId: product._id,
+      details: req.body,
+    });
+
+    const populated = await Product.findById(product._id).populate('categoryId', 'categoryName');
+    res.json({ success: true, product: populated });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/products/:id (Archive or soft delete)
+exports.deleteProduct = async (req, res, next) => {
+  try {
+    const product = await Product.findOne({ _id: req.params.id, clientId: req.clientId });
+    if (!product) {
+      return res.status(404).json({ success: false, message: 'Product not found' });
+    }
+
+    product.status = 'archived';
+    await product.save();
+
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'ARCHIVE_PRODUCT',
+      module: 'products',
+      entityId: product._id,
+      details: { SKU: product.SKU },
+    });
+
+    res.json({ success: true, message: 'Product archived successfully', product });
+  } catch (error) {
+    next(error);
+  }
+};

@@ -1,0 +1,355 @@
+const User = require('../models/User');
+const Client = require('../models/Client');
+const Product = require('../models/Product');
+const RfidTag = require('../models/RfidTag');
+const AuditLog = require('../models/AuditLog');
+const PlatformSettings = require('../models/PlatformSettings');
+const { logAudit } = require('../utils/auditLogger');
+
+// GET /api/v1/superadmin/dashboard
+exports.getDashboard = async (req, res, next) => {
+  try {
+    const [
+      totalClients,
+      activeClients,
+      inactiveClients,
+      totalAdmins,
+      activeAdmins,
+      totalProducts,
+      totalActiveTags,
+      recentClients,
+      recentActivity,
+    ] = await Promise.all([
+      Client.countDocuments(),
+      Client.countDocuments({ status: 'active' }),
+      Client.countDocuments({ status: 'inactive' }),
+      User.countDocuments({ role: 'admin' }),
+      User.countDocuments({ role: 'admin', status: 'active' }),
+      Product.countDocuments({ status: 'active' }),
+      RfidTag.countDocuments({ status: 'active' }),
+      Client.find().sort({ createdAt: -1 }).limit(5).populate('assignedAdminId', 'name email'),
+      AuditLog.find().sort({ createdAt: -1 }).limit(15).populate('userId', 'name email role').populate('clientId', 'businessName'),
+    ]);
+
+    res.json({
+      success: true,
+      stats: {
+        totalClients,
+        activeClients,
+        inactiveClients,
+        totalAdmins,
+        activeAdmins,
+        totalProducts,
+        totalActiveTags,
+      },
+      recentClients,
+      recentActivity,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/admins
+exports.createAdmin = async (req, res, next) => {
+  try {
+    const { name, email, password, assignedClients = [] } = req.body;
+    if (!name || !email || !password) {
+      return res.status(400).json({ success: false, message: 'Name, email, and password are required' });
+    }
+
+    const admin = await User.create({
+      name,
+      email,
+      password,
+      role: 'admin',
+      assignedClients,
+      status: 'active',
+    });
+
+    if (assignedClients.length > 0) {
+      await Client.updateMany(
+        { _id: { $in: assignedClients } },
+        { assignedAdminId: admin._id }
+      );
+    }
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'CREATE_ADMIN',
+      module: 'superadmin',
+      entityId: admin._id,
+      details: { email: admin.email, assignedClients },
+    });
+
+    const result = admin.toObject();
+    delete result.password;
+    res.status(201).json({ success: true, admin: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/admins
+exports.listAdmins = async (req, res, next) => {
+  try {
+    const admins = await User.find({ role: 'admin' })
+      .populate('assignedClients', 'businessName status businessType')
+      .sort({ createdAt: -1 });
+    res.json({ success: true, admins });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/superadmin/admins/:id
+exports.updateAdmin = async (req, res, next) => {
+  try {
+    const { name, status, assignedClients, password } = req.body;
+    const admin = await User.findOne({ _id: req.params.id, role: 'admin' });
+    if (!admin) {
+      return res.status(404).json({ success: false, message: 'Admin not found' });
+    }
+
+    if (name !== undefined) admin.name = name;
+    if (status !== undefined) admin.status = status;
+    if (assignedClients !== undefined) {
+      admin.assignedClients = assignedClients;
+      await Client.updateMany({ assignedAdminId: admin._id }, { assignedAdminId: null });
+      if (assignedClients.length > 0) {
+        await Client.updateMany({ _id: { $in: assignedClients } }, { assignedAdminId: admin._id });
+      }
+    }
+    if (password) admin.password = password;
+
+    await admin.save();
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'UPDATE_ADMIN',
+      module: 'superadmin',
+      entityId: admin._id,
+      details: { status: admin.status, assignedClients: admin.assignedClients },
+    });
+
+    const result = await User.findById(admin._id).populate('assignedClients', 'businessName status');
+    res.json({ success: true, admin: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/clients
+exports.listClients = async (req, res, next) => {
+  try {
+    const clients = await Client.find()
+      .populate('assignedAdminId', 'name email')
+      .sort({ createdAt: -1 });
+    res.json({ success: true, clients });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/clients
+exports.createClient = async (req, res, next) => {
+  try {
+    const {
+      businessName,
+      ownerName,
+      email,
+      phone,
+      address,
+      businessType,
+      assignedAdminId,
+      multiLocationEnabled,
+      loginPassword,
+    } = req.body;
+
+    if (!businessName || !ownerName || !email || !loginPassword) {
+      return res.status(400).json({
+        success: false,
+        message: 'businessName, ownerName, email, and loginPassword are required',
+      });
+    }
+
+    const client = await Client.create({
+      businessName,
+      ownerName,
+      email,
+      phone,
+      address,
+      businessType,
+      assignedAdminId: assignedAdminId || null,
+      multiLocationEnabled: Boolean(multiLocationEnabled),
+    });
+
+    // Create primary client user account
+    const clientUser = await User.create({
+      name: ownerName,
+      email,
+      password: loginPassword,
+      role: 'client',
+      clientId: client._id,
+      status: 'active',
+    });
+
+    if (assignedAdminId) {
+      await User.findByIdAndUpdate(assignedAdminId, {
+        $addToSet: { assignedClients: client._id },
+      });
+    }
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'CREATE_CLIENT',
+      module: 'superadmin',
+      entityId: client._id,
+      details: { businessName, email },
+    });
+
+    res.status(201).json({
+      success: true,
+      client,
+      clientUser: { _id: clientUser._id, email: clientUser.email, role: clientUser.role },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/superadmin/clients/:id
+exports.updateClient = async (req, res, next) => {
+  try {
+    const updates = req.body;
+    const client = await Client.findById(req.params.id);
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+
+    const allowed = [
+      'businessName',
+      'ownerName',
+      'phone',
+      'address',
+      'businessType',
+      'assignedAdminId',
+      'multiLocationEnabled',
+      'settings',
+    ];
+    allowed.forEach((field) => {
+      if (updates[field] !== undefined) client[field] = updates[field];
+    });
+
+    if (updates.assignedAdminId !== undefined) {
+      await User.updateMany({ role: 'admin' }, { $pull: { assignedClients: client._id } });
+      if (updates.assignedAdminId) {
+        await User.findByIdAndUpdate(updates.assignedAdminId, {
+          $addToSet: { assignedClients: client._id },
+        });
+      }
+    }
+
+    await client.save();
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'UPDATE_CLIENT',
+      module: 'superadmin',
+      entityId: client._id,
+      details: updates,
+    });
+
+    res.json({ success: true, client });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/superadmin/clients/:id/status
+exports.updateClientStatus = async (req, res, next) => {
+  try {
+    const { status } = req.body;
+    if (!['active', 'inactive'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Status must be active or inactive' });
+    }
+
+    const client = await Client.findByIdAndUpdate(
+      req.params.id,
+      { status },
+      { new: true }
+    );
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+
+    await User.updateMany({ clientId: client._id }, { status });
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'UPDATE_CLIENT_STATUS',
+      module: 'superadmin',
+      entityId: client._id,
+      details: { status },
+    });
+
+    res.json({ success: true, client });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/settings
+exports.getPlatformSettings = async (req, res, next) => {
+  try {
+    let settings = await PlatformSettings.findOne();
+    if (!settings) {
+      settings = await PlatformSettings.create({});
+    }
+    res.json({ success: true, settings });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/superadmin/settings
+exports.updatePlatformSettings = async (req, res, next) => {
+  try {
+    let settings = await PlatformSettings.findOne();
+    if (!settings) {
+      settings = await PlatformSettings.create(req.body);
+    } else {
+      Object.assign(settings, req.body);
+      await settings.save();
+    }
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'UPDATE_PLATFORM_SETTINGS',
+      module: 'superadmin',
+      entityId: settings._id,
+      details: req.body,
+    });
+
+    res.json({ success: true, settings });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/audit-logs
+exports.getSystemAuditLogs = async (req, res, next) => {
+  try {
+    const logs = await AuditLog.find()
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .populate('userId', 'name email role')
+      .populate('clientId', 'businessName');
+    res.json({ success: true, logs });
+  } catch (error) {
+    next(error);
+  }
+};
