@@ -9,6 +9,8 @@ router.get('/dashboard', superAdminController.getDashboard);
 router.post('/admins', superAdminController.createAdmin);
 router.get('/admins', superAdminController.listAdmins);
 router.patch('/admins/:id', superAdminController.updateAdmin);
+router.delete('/admins/:id', superAdminController.deleteAdmin);
+router.post('/admins/:id/impersonate', superAdminController.impersonateAdmin);
 router.get('/clients', superAdminController.listClients);
 router.post('/clients', superAdminController.createClient);
 router.patch('/clients/:id', superAdminController.updateClient);

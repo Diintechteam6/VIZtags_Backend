@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const Client = require('../models/Client');
 
 // Protect routes using JWT
 const protect = async (req, res, next) => {
@@ -47,8 +48,8 @@ const authorize = (...roles) => {
 
 // Multi-tenant client isolation middleware
 // Enforces that client users only ever access their own clientId,
-// and admins only access their assignedClients.
-const resolveTenant = (req, res, next) => {
+// and admins only access their assignedClients (or clients in their assigned city).
+const resolveTenant = async (req, res, next) => {
   const requestedClientId =
     req.headers['x-client-id'] || req.query.clientId || (req.body && req.body.clientId);
 
@@ -73,9 +74,17 @@ const resolveTenant = (req, res, next) => {
         message: 'Please select an assigned client (x-client-id header or clientId parameter)',
       });
     }
-    const isAssigned = (req.user.assignedClients || []).some(
+    let isAssigned = (req.user.assignedClients || []).some(
       (id) => id.toString() === requestedClientId.toString()
     );
+    if (!isAssigned && req.user.city) {
+      const escapedCity = req.user.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cityMatch = await Client.exists({
+        _id: requestedClientId,
+        city: new RegExp(`^${escapedCity}$`, 'i'),
+      });
+      if (cityMatch) isAssigned = true;
+    }
     if (!isAssigned) {
       return res.status(403).json({
         success: false,

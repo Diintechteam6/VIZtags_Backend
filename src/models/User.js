@@ -33,6 +33,17 @@ const userSchema = new mongoose.Schema(
       default: null,
       index: true,
     },
+    city: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    state: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     assignedClients: [
       {
         type: mongoose.Schema.Types.ObjectId,

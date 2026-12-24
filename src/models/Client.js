@@ -29,16 +29,20 @@ const clientSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    city: {
+      type: String,
+      trim: true,
+      default: '',
+      index: true,
+    },
+    state: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     businessType: {
       type: String,
-      enum: [
-        'Jewellery',
-        'Retail & General Store',
-        'Clothing & Garment',
-        'Electronics',
-        'Warehouse & Wholesale',
-        'Other',
-      ],
+      trim: true,
       default: 'Retail & General Store',
     },
     status: {

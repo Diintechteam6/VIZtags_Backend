@@ -4,6 +4,20 @@ const User = require('../models/User');
 const Client = require('../models/Client');
 const { logAudit } = require('../utils/auditLogger');
 
+const mergeAdminCityClients = async (userObj) => {
+  if (userObj.role !== 'admin' || !userObj.city) return userObj;
+  const escapedCity = userObj.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cityClients = await Client.find({ city: new RegExp(`^${escapedCity}$`, 'i') })
+    .select('businessName ownerName email businessType city status');
+  const existingIds = new Set((userObj.assignedClients || []).map((c) => c._id.toString()));
+  const merged = [...(userObj.assignedClients || [])];
+  cityClients.forEach((c) => {
+    if (!existingIds.has(c._id.toString())) merged.push(c);
+  });
+  userObj.assignedClients = merged;
+  return userObj;
+};
+
 const generateTokens = (user) => {
   const accessToken = jwt.sign(
     { id: user._id, role: user.role, clientId: user.clientId },
@@ -60,6 +74,7 @@ exports.login = async (req, res, next) => {
     const userObj = user.toObject();
     delete userObj.password;
     delete userObj.refreshToken;
+    await mergeAdminCityClients(userObj);
 
     res.json({
       success: true,
@@ -95,10 +110,13 @@ exports.logout = async (req, res, next) => {
 exports.getMe = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id)
-      .populate('clientId', 'businessName ownerName email phone address businessType status multiLocationEnabled settings')
-      .populate('assignedClients', 'businessName ownerName email businessType status');
+      .populate('clientId', 'businessName ownerName email phone address city businessType status multiLocationEnabled settings')
+      .populate('assignedClients', 'businessName ownerName email city businessType status');
 
-    res.json({ success: true, user });
+    const userObj = user ? user.toObject() : null;
+    if (userObj) await mergeAdminCityClients(userObj);
+
+    res.json({ success: true, user: userObj });
   } catch (error) {
     next(error);
   }

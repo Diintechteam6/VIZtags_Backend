@@ -1,3 +1,4 @@
+const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Client = require('../models/Client');
 const Product = require('../models/Product');
@@ -53,9 +54,19 @@ exports.getDashboard = async (req, res, next) => {
 // POST /api/v1/superadmin/admins
 exports.createAdmin = async (req, res, next) => {
   try {
-    const { name, email, password, assignedClients = [] } = req.body;
+    const { name, email, password, state = '', city = '', assignedClients = [] } = req.body;
     if (!name || !email || !password) {
       return res.status(400).json({ success: false, message: 'Name, email, and password are required' });
+    }
+
+    const cleanState = state.trim();
+    const cleanCity = city.trim();
+    let finalAssignedClients = [...assignedClients];
+
+    if (cleanCity && finalAssignedClients.length === 0) {
+      const escapedCity = cleanCity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cityClients = await Client.find({ city: new RegExp(`^${escapedCity}$`, 'i') }).select('_id');
+      finalAssignedClients = cityClients.map((c) => c._id);
     }
 
     const admin = await User.create({
@@ -63,13 +74,15 @@ exports.createAdmin = async (req, res, next) => {
       email,
       password,
       role: 'admin',
-      assignedClients,
+      state: cleanState,
+      city: cleanCity,
+      assignedClients: finalAssignedClients,
       status: 'active',
     });
 
-    if (assignedClients.length > 0) {
+    if (finalAssignedClients.length > 0) {
       await Client.updateMany(
-        { _id: { $in: assignedClients } },
+        { _id: { $in: finalAssignedClients } },
         { assignedAdminId: admin._id }
       );
     }
@@ -79,7 +92,7 @@ exports.createAdmin = async (req, res, next) => {
       action: 'CREATE_ADMIN',
       module: 'superadmin',
       entityId: admin._id,
-      details: { email: admin.email, assignedClients },
+      details: { email: admin.email, city: cleanCity, assignedClients: finalAssignedClients },
     });
 
     const result = admin.toObject();
@@ -94,7 +107,7 @@ exports.createAdmin = async (req, res, next) => {
 exports.listAdmins = async (req, res, next) => {
   try {
     const admins = await User.find({ role: 'admin' })
-      .populate('assignedClients', 'businessName status businessType')
+      .populate('assignedClients', 'businessName status businessType city')
       .sort({ createdAt: -1 });
     res.json({ success: true, admins });
   } catch (error) {
@@ -105,14 +118,17 @@ exports.listAdmins = async (req, res, next) => {
 // PATCH /api/v1/superadmin/admins/:id
 exports.updateAdmin = async (req, res, next) => {
   try {
-    const { name, status, assignedClients, password } = req.body;
+    const { name, email, status, state, city, assignedClients, password } = req.body;
     const admin = await User.findOne({ _id: req.params.id, role: 'admin' });
     if (!admin) {
       return res.status(404).json({ success: false, message: 'Admin not found' });
     }
 
     if (name !== undefined) admin.name = name;
+    if (email !== undefined) admin.email = email.toLowerCase().trim();
     if (status !== undefined) admin.status = status;
+    if (state !== undefined) admin.state = state.trim();
+    if (city !== undefined) admin.city = city.trim();
     if (assignedClients !== undefined) {
       admin.assignedClients = assignedClients;
       await Client.updateMany({ assignedAdminId: admin._id }, { assignedAdminId: null });
@@ -129,11 +145,89 @@ exports.updateAdmin = async (req, res, next) => {
       action: 'UPDATE_ADMIN',
       module: 'superadmin',
       entityId: admin._id,
-      details: { status: admin.status, assignedClients: admin.assignedClients },
+      details: { status: admin.status, state: admin.state, city: admin.city, assignedClients: admin.assignedClients },
     });
 
-    const result = await User.findById(admin._id).populate('assignedClients', 'businessName status');
+    const result = await User.findById(admin._id).populate('assignedClients', 'businessName status city');
     res.json({ success: true, admin: result });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/superadmin/admins/:id
+exports.deleteAdmin = async (req, res, next) => {
+  try {
+    const admin = await User.findOne({ _id: req.params.id, role: 'admin' });
+    if (!admin) {
+      return res.status(404).json({ success: false, message: 'Admin not found' });
+    }
+
+    await Client.updateMany({ assignedAdminId: admin._id }, { assignedAdminId: null });
+    await User.deleteOne({ _id: admin._id });
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'DELETE_ADMIN',
+      module: 'superadmin',
+      entityId: admin._id,
+      details: { email: admin.email, name: admin.name },
+    });
+
+    res.json({ success: true, message: 'Admin account deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/admins/:id/impersonate
+exports.impersonateAdmin = async (req, res, next) => {
+  try {
+    const admin = await User.findOne({ _id: req.params.id, role: 'admin' })
+      .populate('assignedClients', 'businessName ownerName email city businessType status');
+    if (!admin) {
+      return res.status(404).json({ success: false, message: 'Admin not found' });
+    }
+    if (admin.status !== 'active') {
+      return res.status(400).json({ success: false, message: 'Activate this admin before logging in' });
+    }
+
+    const userObj = admin.toObject();
+    delete userObj.password;
+    delete userObj.refreshToken;
+
+    if (userObj.city) {
+      const escapedCity = userObj.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cityClients = await Client.find({ city: new RegExp(`^${escapedCity}$`, 'i') })
+        .select('businessName ownerName email businessType city status');
+      const existingIds = new Set((userObj.assignedClients || []).map((c) => c._id.toString()));
+      const merged = [...(userObj.assignedClients || [])];
+      cityClients.forEach((c) => {
+        if (!existingIds.has(c._id.toString())) merged.push(c);
+      });
+      userObj.assignedClients = merged;
+    }
+
+    const accessToken = jwt.sign(
+      { id: admin._id, role: admin.role, clientId: admin.clientId },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRE || '1d' }
+    );
+    const refreshToken = jwt.sign(
+      { id: admin._id },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d' }
+    );
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'IMPERSONATE_ADMIN',
+      module: 'superadmin',
+      entityId: admin._id,
+      details: { email: admin.email, name: admin.name },
+    });
+
+    res.json({ success: true, accessToken, refreshToken, user: userObj });
   } catch (error) {
     next(error);
   }
@@ -143,7 +237,7 @@ exports.updateAdmin = async (req, res, next) => {
 exports.listClients = async (req, res, next) => {
   try {
     const clients = await Client.find()
-      .populate('assignedAdminId', 'name email')
+      .populate('assignedAdminId', 'name email city')
       .sort({ createdAt: -1 });
     res.json({ success: true, clients });
   } catch (error) {
@@ -160,6 +254,8 @@ exports.createClient = async (req, res, next) => {
       email,
       phone,
       address,
+      state = '',
+      city = '',
       businessType,
       assignedAdminId,
       multiLocationEnabled,
@@ -173,14 +269,30 @@ exports.createClient = async (req, res, next) => {
       });
     }
 
+    const cleanState = state.trim();
+    const cleanCity = city.trim();
+    let finalAssignedAdminId = assignedAdminId || null;
+
+    if (!finalAssignedAdminId && cleanCity) {
+      const escapedCity = cleanCity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cityAdmin = await User.findOne({
+        role: 'admin',
+        status: 'active',
+        city: new RegExp(`^${escapedCity}$`, 'i'),
+      }).select('_id');
+      if (cityAdmin) finalAssignedAdminId = cityAdmin._id;
+    }
+
     const client = await Client.create({
       businessName,
       ownerName,
       email,
       phone,
       address,
+      state: cleanState,
+      city: cleanCity,
       businessType,
-      assignedAdminId: assignedAdminId || null,
+      assignedAdminId: finalAssignedAdminId,
       multiLocationEnabled: Boolean(multiLocationEnabled),
     });
 
@@ -194,8 +306,8 @@ exports.createClient = async (req, res, next) => {
       status: 'active',
     });
 
-    if (assignedAdminId) {
-      await User.findByIdAndUpdate(assignedAdminId, {
+    if (finalAssignedAdminId) {
+      await User.findByIdAndUpdate(finalAssignedAdminId, {
         $addToSet: { assignedClients: client._id },
       });
     }
@@ -206,7 +318,7 @@ exports.createClient = async (req, res, next) => {
       action: 'CREATE_CLIENT',
       module: 'superadmin',
       entityId: client._id,
-      details: { businessName, email },
+      details: { businessName, email, city: cleanCity },
     });
 
     res.status(201).json({
