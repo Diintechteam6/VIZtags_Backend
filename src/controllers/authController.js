@@ -213,3 +213,55 @@ exports.resetPassword = async (req, res, next) => {
     next(error);
   }
 };
+
+// PUT /api/v1/auth/profile
+exports.updateProfile = async (req, res, next) => {
+  try {
+    const { name, email, password, phone, address } = req.body;
+    const user = await User.findById(req.user._id);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    if (name !== undefined && name.trim()) user.name = name.trim();
+    if (email !== undefined && email.trim()) user.email = email.toLowerCase().trim();
+    if (password && password.trim().length > 0) {
+      if (password.trim().length < 6) {
+        return res.status(400).json({ success: false, message: 'Password must be at least 6 characters' });
+      }
+      user.password = password.trim();
+    }
+
+    await user.save();
+
+    if (user.role === 'client' && user.clientId) {
+      const client = await Client.findById(user.clientId);
+      if (client) {
+        if (name !== undefined && name.trim()) client.ownerName = name.trim();
+        if (email !== undefined && email.trim()) client.email = email.toLowerCase().trim();
+        if (phone !== undefined) client.phone = phone.trim();
+        if (address !== undefined) client.address = address.trim();
+        await client.save();
+      }
+    }
+
+    await logAudit({
+      clientId: user.clientId || null,
+      userId: user._id,
+      action: 'UPDATE_PROFILE',
+      module: 'auth',
+      entityId: user._id,
+    });
+
+    const updated = await User.findById(user._id)
+      .populate('clientId', 'businessName ownerName email phone address state city businessType status multiLocationEnabled settings')
+      .populate('assignedClients', 'businessName ownerName email city businessType status');
+
+    const userObj = updated.toObject();
+    await mergeAdminCityClients(userObj);
+
+    res.json({ success: true, user: userObj });
+  } catch (error) {
+    next(error);
+  }
+};

@@ -104,7 +104,7 @@ exports.updateAssignedClient = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Client not found' });
     }
 
-    const allowed = ['phone', 'address', 'businessType', 'multiLocationEnabled', 'settings'];
+    const allowed = ['businessName', 'ownerName', 'email', 'phone', 'address', 'businessType', 'multiLocationEnabled', 'settings'];
     allowed.forEach((field) => {
       if (req.body[field] !== undefined) client[field] = req.body[field];
     });
@@ -120,6 +120,135 @@ exports.updateAssignedClient = async (req, res, next) => {
     });
 
     res.json({ success: true, client });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/admin/clients
+exports.createCityClient = async (req, res, next) => {
+  try {
+    const {
+      businessName,
+      ownerName,
+      email,
+      phone = '',
+      address = '',
+      businessType = 'Retail & General Store',
+      loginPassword,
+    } = req.body;
+
+    if (!businessName || !ownerName || !email || !loginPassword) {
+      return res.status(400).json({
+        success: false,
+        message: 'businessName, ownerName, email, and loginPassword are required',
+      });
+    }
+
+    const adminCity = (req.user.city || '').trim();
+    const adminState = (req.user.state || '').trim();
+    if (!adminCity) {
+      return res.status(400).json({
+        success: false,
+        message: 'Your admin account does not have an assigned city',
+      });
+    }
+
+    const client = await Client.create({
+      businessName,
+      ownerName,
+      email,
+      phone,
+      address,
+      state: adminState,
+      city: adminCity,
+      businessType,
+      assignedAdminId: req.user._id,
+    });
+
+    await User.create({
+      name: ownerName,
+      email,
+      password: loginPassword,
+      role: 'client',
+      clientId: client._id,
+      status: 'active',
+    });
+
+    await User.findByIdAndUpdate(req.user._id, {
+      $addToSet: { assignedClients: client._id },
+    });
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'ADMIN_CREATE_CLIENT',
+      module: 'admin',
+      entityId: client._id,
+      details: { businessName, email, city: adminCity },
+    });
+
+    res.status(201).json({ success: true, client });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/admin/clients/:id/status
+exports.updateAssignedClientStatus = async (req, res, next) => {
+  try {
+    const assignedIds = await getAdminClientIds(req.user);
+    if (!assignedIds.includes(req.params.id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Client not assigned to you' });
+    }
+
+    const { status } = req.body;
+    const client = await Client.findByIdAndUpdate(req.params.id, { status }, { new: true });
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'ADMIN_UPDATE_CLIENT_STATUS',
+      module: 'admin',
+      entityId: client._id,
+      details: { status },
+    });
+
+    res.json({ success: true, client });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/admin/clients/:id
+exports.deleteAssignedClient = async (req, res, next) => {
+  try {
+    const assignedIds = await getAdminClientIds(req.user);
+    if (!assignedIds.includes(req.params.id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Client not assigned to you' });
+    }
+
+    const client = await Client.findById(req.params.id);
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+
+    await User.updateMany({ role: 'admin' }, { $pull: { assignedClients: client._id } });
+    await User.deleteMany({ clientId: client._id, role: 'client' });
+    await Client.deleteOne({ _id: client._id });
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'ADMIN_DELETE_CLIENT',
+      module: 'admin',
+      entityId: client._id,
+      details: { businessName: client.businessName, email: client.email },
+    });
+
+    res.json({ success: true, message: 'Client deleted' });
   } catch (error) {
     next(error);
   }

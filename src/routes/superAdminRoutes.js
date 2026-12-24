@@ -15,6 +15,8 @@ router.get('/clients', superAdminController.listClients);
 router.post('/clients', superAdminController.createClient);
 router.patch('/clients/:id', superAdminController.updateClient);
 router.patch('/clients/:id/status', superAdminController.updateClientStatus);
+router.delete('/clients/:id', superAdminController.deleteClient);
+router.post('/clients/:id/impersonate', superAdminController.impersonateClient);
 router.get('/settings', superAdminController.getPlatformSettings);
 router.put('/settings', superAdminController.updatePlatformSettings);
 router.get('/audit-logs', superAdminController.getSystemAuditLogs);

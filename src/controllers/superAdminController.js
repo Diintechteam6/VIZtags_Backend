@@ -344,8 +344,11 @@ exports.updateClient = async (req, res, next) => {
     const allowed = [
       'businessName',
       'ownerName',
+      'email',
       'phone',
       'address',
+      'state',
+      'city',
       'businessType',
       'assignedAdminId',
       'multiLocationEnabled',
@@ -354,6 +357,20 @@ exports.updateClient = async (req, res, next) => {
     allowed.forEach((field) => {
       if (updates[field] !== undefined) client[field] = updates[field];
     });
+
+    if (updates.city && !updates.assignedAdminId) {
+      const escapedCity = updates.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cityAdmin = await User.findOne({
+        role: 'admin',
+        status: 'active',
+        city: new RegExp(`^${escapedCity}$`, 'i'),
+      }).select('_id');
+      if (cityAdmin) {
+        client.assignedAdminId = cityAdmin._id;
+        await User.updateMany({ role: 'admin' }, { $pull: { assignedClients: client._id } });
+        await User.findByIdAndUpdate(cityAdmin._id, { $addToSet: { assignedClients: client._id } });
+      }
+    }
 
     if (updates.assignedAdminId !== undefined) {
       await User.updateMany({ role: 'admin' }, { $pull: { assignedClients: client._id } });
@@ -542,6 +559,79 @@ exports.markNotificationRead = async (req, res, next) => {
     );
     if (!notification) return res.status(404).json({ success: false, message: 'Notification not found' });
     res.json({ success: true, notification });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/superadmin/clients/:id
+exports.deleteClient = async (req, res, next) => {
+  try {
+    const client = await Client.findById(req.params.id);
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+
+    await User.updateMany({ role: 'admin' }, { $pull: { assignedClients: client._id } });
+    await User.deleteMany({ clientId: client._id, role: 'client' });
+    await Client.deleteOne({ _id: client._id });
+
+    await logAudit({
+      userId: req.user._id,
+      action: 'DELETE_CLIENT',
+      module: 'superadmin',
+      entityId: client._id,
+      details: { businessName: client.businessName, email: client.email },
+    });
+
+    res.json({ success: true, message: 'Client deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/clients/:id/impersonate
+exports.impersonateClient = async (req, res, next) => {
+  try {
+    const client = await Client.findById(req.params.id);
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+    if (client.status !== 'active') {
+      return res.status(400).json({ success: false, message: 'Activate this client before logging in' });
+    }
+
+    const clientUser = await User.findOne({ clientId: client._id, role: 'client' })
+      .populate('clientId', 'businessName ownerName email phone address state city businessType status multiLocationEnabled settings');
+    if (!clientUser) {
+      return res.status(404).json({ success: false, message: 'Client login account not found' });
+    }
+
+    const accessToken = jwt.sign(
+      { id: clientUser._id, role: clientUser.role, clientId: clientUser.clientId?._id || client._id },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRE || '1d' }
+    );
+    const refreshToken = jwt.sign(
+      { id: clientUser._id },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d' }
+    );
+
+    const userObj = clientUser.toObject();
+    delete userObj.password;
+    delete userObj.refreshToken;
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'IMPERSONATE_CLIENT',
+      module: 'superadmin',
+      entityId: client._id,
+      details: { businessName: client.businessName },
+    });
+
+    res.json({ success: true, accessToken, refreshToken, user: userObj });
   } catch (error) {
     next(error);
   }
