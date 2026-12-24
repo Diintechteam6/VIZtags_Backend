@@ -5,7 +5,7 @@ const { logAudit } = require('../utils/auditLogger');
 // POST /api/v1/categories
 exports.createCategory = async (req, res, next) => {
   try {
-    const { categoryName, description } = req.body;
+    const { categoryName, description, parentCategoryId } = req.body;
     if (!categoryName) {
       return res.status(400).json({ success: false, message: 'categoryName is required' });
     }
@@ -14,6 +14,7 @@ exports.createCategory = async (req, res, next) => {
       clientId: req.clientId,
       categoryName,
       description,
+      parentCategoryId: parentCategoryId || null,
     });
 
     await logAudit({
@@ -34,7 +35,10 @@ exports.createCategory = async (req, res, next) => {
 // GET /api/v1/categories
 exports.getCategories = async (req, res, next) => {
   try {
-    const categories = await Category.find({ clientId: req.clientId }).sort({ categoryName: 1 }).lean();
+    const categories = await Category.find({ clientId: req.clientId })
+      .populate('parentCategoryId', 'categoryName')
+      .sort({ categoryName: 1 })
+      .lean();
     const counts = await Product.aggregate([
       { $match: { clientId: categories[0]?.clientId || req.clientId, status: 'active' } },
       { $group: { _id: '$categoryId', count: { $sum: 1 } } },

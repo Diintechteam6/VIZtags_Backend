@@ -1,6 +1,7 @@
 const Product = require('../models/Product');
 const RfidTag = require('../models/RfidTag');
 const InventoryTransaction = require('../models/InventoryTransaction');
+const { generateEpcHex } = require('../services/hardwareService');
 const { logAudit } = require('../utils/auditLogger');
 
 // POST /api/v1/products
@@ -11,12 +12,15 @@ exports.createProduct = async (req, res, next) => {
       SKU,
       productCode,
       categoryId,
+      subCategoryId,
       description,
       costPrice,
       sellingPrice,
       totalQuantity = 0,
       lowStockThreshold = 10,
       locationId,
+      rackLocation = '',
+      autoGenerateTag = true,
     } = req.body;
 
     if (!productName || !SKU) {
@@ -29,13 +33,29 @@ exports.createProduct = async (req, res, next) => {
       SKU,
       productCode,
       categoryId: categoryId || null,
+      subCategoryId: subCategoryId || null,
       description,
       costPrice: costPrice || 0,
       sellingPrice: sellingPrice || 0,
       totalQuantity: Number(totalQuantity) || 0,
       lowStockThreshold: Number(lowStockThreshold) || 10,
       locationId: locationId || null,
+      rackLocation: (rackLocation || '').trim(),
     });
+
+    let generatedTag = null;
+    if (autoGenerateTag !== false) {
+      const epc = generateEpcHex('E280');
+      generatedTag = await RfidTag.create({
+        clientId: req.clientId,
+        EPC: epc,
+        tagType: 'Passive UHF',
+        productId: product._id,
+        status: 'active',
+        assignedAt: new Date(),
+        history: [{ action: 'AUTO_GENERATED', notes: `Auto-generated for ${product.SKU}`, performedBy: req.user._id }],
+      });
+    }
 
     if (product.totalQuantity > 0) {
       await InventoryTransaction.create({
@@ -61,8 +81,10 @@ exports.createProduct = async (req, res, next) => {
       details: { productName: product.productName, SKU: product.SKU },
     });
 
-    const populated = await Product.findById(product._id).populate('categoryId', 'categoryName');
-    res.status(201).json({ success: true, product: populated });
+    const populated = await Product.findById(product._id)
+      .populate('categoryId', 'categoryName')
+      .populate('subCategoryId', 'categoryName');
+    res.status(201).json({ success: true, product: populated, tag: generatedTag });
   } catch (error) {
     next(error);
   }
@@ -78,6 +100,7 @@ exports.getProducts = async (req, res, next) => {
 
     const products = await Product.find(filter)
       .populate('categoryId', 'categoryName')
+      .populate('subCategoryId', 'categoryName')
       .populate('locationId', 'locationName')
       .sort({ createdAt: -1 })
       .lean();
@@ -174,16 +197,21 @@ exports.updateProduct = async (req, res, next) => {
       'SKU',
       'productCode',
       'categoryId',
+      'subCategoryId',
       'description',
       'costPrice',
       'sellingPrice',
       'lowStockThreshold',
       'locationId',
+      'rackLocation',
       'status',
     ];
     allowed.forEach((field) => {
       if (req.body[field] !== undefined) {
-        product[field] = req.body[field] === '' && field === 'categoryId' ? null : req.body[field];
+        product[field] =
+          req.body[field] === '' && (field === 'categoryId' || field === 'subCategoryId')
+            ? null
+            : req.body[field];
       }
     });
 

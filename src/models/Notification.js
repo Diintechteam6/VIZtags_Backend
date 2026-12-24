@@ -15,8 +15,27 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['low_stock', 'print_failure', 'reader_issue', 'discrepancy', 'system'],
+      enum: ['low_stock', 'print_failure', 'reader_issue', 'discrepancy', 'system', 'announcement', 'support_request'],
       required: true,
+    },
+    targetRole: {
+      type: String,
+      enum: ['superadmin', 'admin', 'client'],
+      default: 'client',
+      index: true,
+    },
+    senderId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    senderName: {
+      type: String,
+      default: '',
+    },
+    senderRole: {
+      type: String,
+      default: '',
     },
     title: {
       type: String,

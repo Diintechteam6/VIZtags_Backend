@@ -20,7 +20,7 @@ const scanSessionSchema = new mongoose.Schema(
     },
     sessionType: {
       type: String,
-      enum: ['verification', 'stock_in', 'stock_out', 'quick_scan'],
+      enum: ['verification', 'morning_check', 'evening_check', 'stock_in', 'stock_out', 'quick_scan'],
       default: 'verification',
     },
     startedBy: {

@@ -6,6 +6,7 @@ const ScanSession = require('../models/ScanSession');
 const PrintJob = require('../models/PrintJob');
 const Location = require('../models/Location');
 const Notification = require('../models/Notification');
+const User = require('../models/User');
 const AuditLog = require('../models/AuditLog');
 const { logAudit } = require('../utils/auditLogger');
 
@@ -239,10 +240,65 @@ exports.exportReportCsv = async (req, res, next) => {
 // Notifications
 exports.getNotifications = async (req, res, next) => {
   try {
-    const notifications = await Notification.find({ clientId: req.clientId })
-      .sort({ createdAt: -1 })
-      .limit(50);
-    res.json({ success: true, notifications });
+    const [notifications, sentRequests] = await Promise.all([
+      Notification.find({
+        clientId: req.clientId,
+        $or: [{ targetRole: 'client' }, { targetRole: { $exists: false } }],
+      })
+        .sort({ createdAt: -1 })
+        .limit(50),
+      Notification.find({
+        clientId: req.clientId,
+        type: 'support_request',
+        senderId: req.user._id,
+      })
+        .sort({ createdAt: -1 })
+        .limit(20),
+    ]);
+    res.json({ success: true, notifications, sentRequests });
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.sendSupportRequest = async (req, res, next) => {
+  try {
+    const { title, message, recipient = 'admin' } = req.body;
+    if (!title || !message) {
+      return res.status(400).json({ success: false, message: 'Subject and problem description are required' });
+    }
+
+    const client = await Client.findById(req.clientId);
+    let targetRole = recipient === 'superadmin' ? 'superadmin' : 'admin';
+    let targetAdminId = client?.assignedAdminId || null;
+
+    if (targetRole === 'admin' && !targetAdminId && client?.city) {
+      const escapedCity = client.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cityAdmin = await User.findOne({
+        role: 'admin',
+        status: 'active',
+        city: new RegExp(`^${escapedCity}$`, 'i'),
+      }).select('_id');
+      if (cityAdmin) targetAdminId = cityAdmin._id;
+    }
+
+    if (targetRole === 'admin' && !targetAdminId) {
+      targetRole = 'superadmin';
+    }
+
+    const doc = await Notification.create({
+      clientId: req.clientId,
+      userId: targetRole === 'admin' ? targetAdminId : null,
+      type: 'support_request',
+      targetRole,
+      title: title.trim(),
+      message: message.trim(),
+      senderId: req.user._id,
+      senderName: client?.businessName || req.user.name || 'Client',
+      senderRole: 'client',
+    });
+
+    res.status(201).json({ success: true, request: doc });
   } catch (error) {
     next(error);
   }

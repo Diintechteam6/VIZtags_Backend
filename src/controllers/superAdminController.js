@@ -4,6 +4,7 @@ const Client = require('../models/Client');
 const Product = require('../models/Product');
 const RfidTag = require('../models/RfidTag');
 const AuditLog = require('../models/AuditLog');
+const Notification = require('../models/Notification');
 const PlatformSettings = require('../models/PlatformSettings');
 const { logAudit } = require('../utils/auditLogger');
 
@@ -461,6 +462,86 @@ exports.getSystemAuditLogs = async (req, res, next) => {
       .populate('userId', 'name email role')
       .populate('clientId', 'businessName');
     res.json({ success: true, logs });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/notifications
+exports.getNotifications = async (req, res, next) => {
+  try {
+    const [inbox, sent] = await Promise.all([
+      Notification.find({ targetRole: 'superadmin' })
+        .populate('clientId', 'businessName city')
+        .populate('senderId', 'name email role city')
+        .sort({ createdAt: -1 })
+        .limit(50),
+      Notification.find({ senderId: req.user._id })
+        .populate('clientId', 'businessName')
+        .populate('userId', 'name city')
+        .sort({ createdAt: -1 })
+        .limit(50),
+    ]);
+    res.json({ success: true, inbox, sent });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/notifications
+exports.sendNotification = async (req, res, next) => {
+  try {
+    const { recipientType, recipientId, title, message } = req.body;
+    if (!title || !message) {
+      return res.status(400).json({ success: false, message: 'Title and message are required' });
+    }
+
+    const docs = [];
+    const base = {
+      type: 'announcement',
+      title: title.trim(),
+      message: message.trim(),
+      senderId: req.user._id,
+      senderName: req.user.name || 'Super Admin',
+      senderRole: 'superadmin',
+    };
+
+    if (recipientType === 'specific_admin' && recipientId) {
+      docs.push({ ...base, targetRole: 'admin', userId: recipientId });
+    } else if (recipientType === 'specific_client' && recipientId) {
+      docs.push({ ...base, targetRole: 'client', clientId: recipientId });
+    } else {
+      if (recipientType === 'all_admins' || recipientType === 'all') {
+        const admins = await User.find({ role: 'admin', status: 'active' }).select('_id');
+        admins.forEach((a) => docs.push({ ...base, targetRole: 'admin', userId: a._id }));
+      }
+      if (recipientType === 'all_clients' || recipientType === 'all') {
+        const clients = await Client.find({ status: 'active' }).select('_id');
+        clients.forEach((c) => docs.push({ ...base, targetRole: 'client', clientId: c._id }));
+      }
+    }
+
+    if (docs.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid recipients found' });
+    }
+
+    await Notification.insertMany(docs);
+    res.status(201).json({ success: true, count: docs.length });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/superadmin/notifications/:id/read
+exports.markNotificationRead = async (req, res, next) => {
+  try {
+    const notification = await Notification.findByIdAndUpdate(
+      req.params.id,
+      { isRead: true },
+      { new: true }
+    );
+    if (!notification) return res.status(404).json({ success: false, message: 'Notification not found' });
+    res.json({ success: true, notification });
   } catch (error) {
     next(error);
   }

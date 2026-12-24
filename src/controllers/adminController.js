@@ -1,8 +1,11 @@
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
 const Client = require('../models/Client');
 const Product = require('../models/Product');
 const RfidTag = require('../models/RfidTag');
 const ScanSession = require('../models/ScanSession');
 const AuditLog = require('../models/AuditLog');
+const Notification = require('../models/Notification');
 const { logAudit } = require('../utils/auditLogger');
 
 const getAdminClientIds = async (user) => {
@@ -132,6 +135,147 @@ exports.getAssignedActivity = async (req, res, next) => {
       .populate('userId', 'name email role')
       .populate('clientId', 'businessName');
     res.json({ success: true, logs });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/admin/clients/:id/impersonate
+exports.impersonateClient = async (req, res, next) => {
+  try {
+    const assignedIds = await getAdminClientIds(req.user);
+    if (!assignedIds.includes(req.params.id)) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Client not assigned to you' });
+    }
+
+    const client = await Client.findById(req.params.id);
+    if (!client) {
+      return res.status(404).json({ success: false, message: 'Client not found' });
+    }
+    if (client.status !== 'active') {
+      return res.status(400).json({ success: false, message: 'Client account is deactivated' });
+    }
+
+    const clientUser = await User.findOne({ clientId: client._id, role: 'client' })
+      .populate('clientId', 'businessName ownerName email phone address state city businessType status multiLocationEnabled settings');
+
+    if (!clientUser) {
+      return res.status(404).json({ success: false, message: 'Client login account not found' });
+    }
+
+    const accessToken = jwt.sign(
+      { id: clientUser._id, role: clientUser.role, clientId: clientUser.clientId?._id || client._id },
+      process.env.JWT_SECRET,
+      { expiresIn: process.env.JWT_EXPIRE || '1d' }
+    );
+    const refreshToken = jwt.sign(
+      { id: clientUser._id },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d' }
+    );
+
+    const userObj = clientUser.toObject();
+    delete userObj.password;
+    delete userObj.refreshToken;
+
+    await logAudit({
+      clientId: client._id,
+      userId: req.user._id,
+      action: 'ADMIN_IMPERSONATE_CLIENT',
+      module: 'admin',
+      entityId: client._id,
+      details: { businessName: client.businessName },
+    });
+
+    res.json({ success: true, accessToken, refreshToken, user: userObj });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/admin/notifications
+exports.getNotifications = async (req, res, next) => {
+  try {
+    const [inbox, sent] = await Promise.all([
+      Notification.find({ targetRole: 'admin', userId: req.user._id })
+        .populate('clientId', 'businessName city')
+        .populate('senderId', 'name email role')
+        .sort({ createdAt: -1 })
+        .limit(50),
+      Notification.find({ senderId: req.user._id })
+        .populate('clientId', 'businessName')
+        .sort({ createdAt: -1 })
+        .limit(50),
+    ]);
+    res.json({ success: true, inbox, sent });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/admin/notifications
+exports.sendNotification = async (req, res, next) => {
+  try {
+    const { mode, clientId, title, message } = req.body;
+    if (!title || !message) {
+      return res.status(400).json({ success: false, message: 'Title and message are required' });
+    }
+
+    if (mode === 'request_superadmin') {
+      const doc = await Notification.create({
+        type: 'support_request',
+        targetRole: 'superadmin',
+        title: title.trim(),
+        message: message.trim(),
+        senderId: req.user._id,
+        senderName: `${req.user.name}${req.user.city ? ` (${req.user.city})` : ''}`,
+        senderRole: 'admin',
+      });
+      return res.status(201).json({ success: true, notification: doc });
+    }
+
+    const assignedIds = await getAdminClientIds(req.user);
+    const docs = [];
+    const base = {
+      type: 'announcement',
+      targetRole: 'client',
+      title: title.trim(),
+      message: message.trim(),
+      senderId: req.user._id,
+      senderName: `${req.user.name} (Admin)`,
+      senderRole: 'admin',
+    };
+
+    if (clientId && clientId !== 'all') {
+      if (!assignedIds.includes(clientId)) {
+        return res.status(403).json({ success: false, message: 'Client not assigned to you' });
+      }
+      docs.push({ ...base, clientId });
+    } else {
+      assignedIds.forEach((cid) => docs.push({ ...base, clientId: cid }));
+    }
+
+    if (docs.length === 0) {
+      return res.status(400).json({ success: false, message: 'No clients available to notify' });
+    }
+
+    await Notification.insertMany(docs);
+    res.status(201).json({ success: true, count: docs.length });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/admin/notifications/:id/read
+exports.markNotificationRead = async (req, res, next) => {
+  try {
+    const notification = await Notification.findOneAndUpdate(
+      { _id: req.params.id, targetRole: 'admin', userId: req.user._id },
+      { isRead: true },
+      { new: true }
+    );
+    if (!notification) return res.status(404).json({ success: false, message: 'Notification not found' });
+    res.json({ success: true, notification });
   } catch (error) {
     next(error);
   }

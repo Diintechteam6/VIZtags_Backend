@@ -28,6 +28,11 @@ const productSchema = new mongoose.Schema(
       ref: 'Category',
       default: null,
     },
+    subCategoryId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Category',
+      default: null,
+    },
     description: {
       type: String,
       trim: true,
@@ -57,6 +62,11 @@ const productSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Location',
       default: null,
+    },
+    rackLocation: {
+      type: String,
+      trim: true,
+      default: '',
     },
     status: {
       type: String,

@@ -18,5 +18,8 @@ router.patch('/clients/:id/status', superAdminController.updateClientStatus);
 router.get('/settings', superAdminController.getPlatformSettings);
 router.put('/settings', superAdminController.updatePlatformSettings);
 router.get('/audit-logs', superAdminController.getSystemAuditLogs);
+router.get('/notifications', superAdminController.getNotifications);
+router.post('/notifications', superAdminController.sendNotification);
+router.patch('/notifications/:id/read', superAdminController.markNotificationRead);
 
 module.exports = router;
