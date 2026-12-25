@@ -8,6 +8,7 @@ const Location = require('../models/Location');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
 const Invoice = require('../models/Invoice');
+const StoreOrder = require('../models/StoreOrder');
 const AuditLog = require('../models/AuditLog');
 const { createNotification } = require('../utils/notificationHelper');
 const { logAudit } = require('../utils/auditLogger');
@@ -265,16 +266,15 @@ exports.getNotifications = async (req, res, next) => {
 
 exports.sendSupportRequest = async (req, res, next) => {
   try {
-    const { title, message, recipient = 'admin' } = req.body;
+    const { title, message, category = '', recipient = 'both' } = req.body;
     if (!title || !message) {
       return res.status(400).json({ success: false, message: 'Subject and problem description are required' });
     }
 
     const client = await Client.findById(req.clientId);
-    let targetRole = recipient === 'superadmin' ? 'superadmin' : 'admin';
     let targetAdminId = client?.assignedAdminId || null;
 
-    if (targetRole === 'admin' && !targetAdminId && client?.city) {
+    if (!targetAdminId && client?.city) {
       const escapedCity = client.city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const cityAdmin = await User.findOne({
         role: 'admin',
@@ -284,23 +284,45 @@ exports.sendSupportRequest = async (req, res, next) => {
       if (cityAdmin) targetAdminId = cityAdmin._id;
     }
 
-    if (targetRole === 'admin' && !targetAdminId) {
-      targetRole = 'superadmin';
+    const ticketId = `TKT-${Date.now().toString().slice(-6)}`;
+    const cleanTitle = title.trim();
+    const ticketTitle = `[${ticketId}] ${category ? `${category.trim()} — ` : ''}${cleanTitle}`;
+    const senderName = client?.businessName || req.user.name || 'Client';
+
+    const docs = [];
+    if (recipient === 'both' || recipient === 'superadmin' || (recipient === 'admin' && !targetAdminId)) {
+      docs.push(
+        await Notification.create({
+          clientId: req.clientId,
+          userId: null,
+          type: 'support_request',
+          targetRole: 'superadmin',
+          title: ticketTitle,
+          message: message.trim(),
+          senderId: req.user._id,
+          senderName,
+          senderRole: 'client',
+        })
+      );
     }
 
-    const doc = await Notification.create({
-      clientId: req.clientId,
-      userId: targetRole === 'admin' ? targetAdminId : null,
-      type: 'support_request',
-      targetRole,
-      title: title.trim(),
-      message: message.trim(),
-      senderId: req.user._id,
-      senderName: client?.businessName || req.user.name || 'Client',
-      senderRole: 'client',
-    });
+    if ((recipient === 'both' || recipient === 'admin') && targetAdminId) {
+      docs.push(
+        await Notification.create({
+          clientId: req.clientId,
+          userId: targetAdminId,
+          type: 'support_request',
+          targetRole: 'admin',
+          title: ticketTitle,
+          message: message.trim(),
+          senderId: req.user._id,
+          senderName,
+          senderRole: 'client',
+        })
+      );
+    }
 
-    res.status(201).json({ success: true, request: doc });
+    res.status(201).json({ success: true, ticketId, request: docs[0] });
   } catch (error) {
     next(error);
   }
@@ -581,6 +603,92 @@ exports.deleteNotification = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Notification not found' });
     }
     res.json({ success: true, message: 'Notification deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// VizTags Store Orders (COD -> Super Admin Notification)
+exports.getStoreOrders = async (req, res, next) => {
+  try {
+    const orders = await StoreOrder.find({ clientId: req.clientId })
+      .sort({ createdAt: -1 })
+      .limit(50);
+    res.json({ success: true, orders });
+  } catch (error) {
+    next(error);
+  }
+};
+
+exports.createStoreOrder = async (req, res, next) => {
+  try {
+    const { items = [], deliveryAddress = '', phone = '', notes = '' } = req.body;
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Please add at least one item to your order' });
+    }
+
+    const client = await Client.findById(req.clientId);
+    const finalAddress = (deliveryAddress || client?.address || client?.city || '').trim();
+    const finalPhone = (phone || client?.phone || '').trim();
+    if (!finalAddress) {
+      return res.status(400).json({ success: false, message: 'Delivery address is required' });
+    }
+
+    const cleanItems = items.map((it) => {
+      const qty = Math.max(1, Number(it.quantity) || 1);
+      const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+      return {
+        itemId: String(it.itemId || it.id || ''),
+        name: String(it.name || 'Item').trim(),
+        category: String(it.category || 'Supplies').trim(),
+        unitLabel: String(it.unitLabel || '').trim(),
+        unitPrice,
+        quantity: qty,
+        subtotal: qty * unitPrice,
+      };
+    });
+
+    const totalAmount = cleanItems.reduce((sum, it) => sum + it.subtotal, 0);
+    const orderNumber = `ORD-${Date.now().toString().slice(-6)}`;
+
+    const order = await StoreOrder.create({
+      orderNumber,
+      clientId: req.clientId,
+      orderedBy: req.user._id,
+      businessName: client?.businessName || req.user.name || 'Client',
+      phone: finalPhone,
+      deliveryAddress: finalAddress,
+      notes: String(notes || '').trim(),
+      items: cleanItems,
+      totalAmount,
+      paymentMethod: 'COD',
+      status: 'pending',
+    });
+
+    const itemsSummary = cleanItems.map((i) => `${i.name} × ${i.quantity}`).join(', ');
+    await Notification.create({
+      clientId: req.clientId,
+      userId: null,
+      type: 'store_order',
+      targetRole: 'superadmin',
+      senderId: req.user._id,
+      senderName: client?.businessName || req.user.name || 'Client',
+      senderRole: 'client',
+      title: `New Store Order (${orderNumber}) — ₹${totalAmount.toLocaleString('en-IN')} (COD)`,
+      message: `Items: ${itemsSummary} | Payment: Cash on Delivery (COD) | Phone: ${finalPhone || 'N/A'} | Address: ${finalAddress}${notes ? ` | Note: ${notes}` : ''}`,
+      entityId: order._id,
+    });
+
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'CREATE_STORE_ORDER',
+      module: 'store',
+      entityId: order._id,
+      details: { orderNumber, totalAmount, itemCount: cleanItems.length, paymentMethod: 'COD' },
+    });
+
+    res.status(201).json({ success: true, order });
   } catch (error) {
     next(error);
   }

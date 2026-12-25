@@ -29,4 +29,7 @@ router.get('/checkout/invoices', clientOps.getInvoices);
 router.post('/checkout', clientOps.createCheckoutInvoice);
 router.post('/checkout/invoices/:id/return', clientOps.returnInvoice);
 
+router.get('/store/orders', clientOps.getStoreOrders);
+router.post('/store/orders', clientOps.createStoreOrder);
+
 module.exports = router;

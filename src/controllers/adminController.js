@@ -7,6 +7,7 @@ const ScanSession = require('../models/ScanSession');
 const AuditLog = require('../models/AuditLog');
 const Notification = require('../models/Notification');
 const { logAudit } = require('../utils/auditLogger');
+const { seedDemoDataForClient } = require('../utils/demoClientSeeder');
 
 const getAdminClientIds = async (user) => {
   const assignedIds = (user.assignedClients || []).map((id) => id.toString());
@@ -172,13 +173,19 @@ exports.createCityClient = async (req, res, next) => {
       assignedAdminId: req.user._id,
     });
 
-    await User.create({
+    const clientUser = await User.create({
       name: ownerName,
       email,
       password: loginPassword,
       role: 'client',
       clientId: client._id,
       status: 'active',
+    });
+
+    await seedDemoDataForClient({
+      clientId: client._id,
+      businessType,
+      userId: clientUser._id,
     });
 
     await User.findByIdAndUpdate(req.user._id, {

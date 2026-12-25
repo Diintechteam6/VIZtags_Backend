@@ -15,7 +15,7 @@ const notificationSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['low_stock', 'print_failure', 'reader_issue', 'discrepancy', 'system', 'announcement', 'support_request'],
+      enum: ['low_stock', 'print_failure', 'reader_issue', 'discrepancy', 'system', 'announcement', 'support_request', 'store_order'],
       required: true,
     },
     targetRole: {

@@ -7,6 +7,7 @@ const AuditLog = require('../models/AuditLog');
 const Notification = require('../models/Notification');
 const PlatformSettings = require('../models/PlatformSettings');
 const { logAudit } = require('../utils/auditLogger');
+const { seedDemoDataForClient } = require('../utils/demoClientSeeder');
 
 // GET /api/v1/superadmin/dashboard
 exports.getDashboard = async (req, res, next) => {
@@ -334,6 +335,12 @@ exports.createClient = async (req, res, next) => {
       role: 'client',
       clientId: client._id,
       status: 'active',
+    });
+
+    await seedDemoDataForClient({
+      clientId: client._id,
+      businessType,
+      userId: clientUser._id,
     });
 
     if (finalAssignedAdminId) {
