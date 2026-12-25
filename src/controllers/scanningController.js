@@ -171,11 +171,10 @@ exports.submitScanRecords = async (req, res, next) => {
       if (!item.EPC) continue;
       const epc = String(item.EPC).trim().toUpperCase();
 
-      // Identify matching product for this client via active RFID tag
+      // Identify matching product for this client via RFID tag (active or disabled/damaged)
       const tag = await RfidTag.findOne({
         clientId: req.clientId,
         EPC: epc,
-        status: 'active',
       });
 
       const existingRecord = await ScanRecord.findOne({ sessionId: session._id, EPC: epc });
@@ -220,13 +219,24 @@ exports.submitScanRecords = async (req, res, next) => {
 
     const populatedRecords = await ScanRecord.find({ sessionId: session._id })
       .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation')
-      .sort({ lastReadAt: -1 });
+      .sort({ lastReadAt: -1 })
+      .lean();
+
+    const recEpcs = populatedRecords.map((r) => r.EPC);
+    const matchedTags = await RfidTag.find({ clientId: req.clientId, EPC: { $in: recEpcs } })
+      .select('EPC status')
+      .lean();
+    const tagStatusMap = new Map(matchedTags.map((t) => [t.EPC, t.status]));
+    const enrichedRecords = populatedRecords.map((r) => ({
+      ...r,
+      tagStatus: tagStatusMap.get(r.EPC) || null,
+    }));
 
     res.json({
       success: true,
       filteredDuplicates,
       session,
-      records: populatedRecords,
+      records: enrichedRecords,
     });
   } catch (error) {
     next(error);
@@ -271,9 +281,34 @@ exports.getScanSessions = async (req, res, next) => {
       .populate('readerId', 'readerName model serialNumber')
       .populate('startedBy', 'name email')
       .sort({ createdAt: -1 })
-      .limit(50);
+      .limit(50)
+      .lean();
 
-    res.json({ success: true, sessions });
+    const sessionIds = sessions.map((s) => s._id);
+    const records = await ScanRecord.find({
+      clientId: req.clientId,
+      sessionId: { $in: sessionIds },
+      productId: { $ne: null },
+    })
+      .select('sessionId productId')
+      .populate('productId', 'productName')
+      .lean();
+
+    const prodMap = new Map();
+    records.forEach((r) => {
+      const sid = String(r.sessionId);
+      const name = r.productId?.productName;
+      if (!name) return;
+      if (!prodMap.has(sid)) prodMap.set(sid, new Set());
+      prodMap.get(sid).add(name);
+    });
+
+    const enriched = sessions.map((s) => ({
+      ...s,
+      productNames: Array.from(prodMap.get(String(s._id)) || []),
+    }));
+
+    res.json({ success: true, sessions: enriched });
   } catch (error) {
     next(error);
   }
@@ -292,9 +327,20 @@ exports.getScanSessionById = async (req, res, next) => {
 
     const records = await ScanRecord.find({ sessionId: session._id })
       .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation')
-      .sort({ lastReadAt: -1 });
+      .sort({ lastReadAt: -1 })
+      .lean();
 
-    res.json({ success: true, session, records });
+    const recEpcs = records.map((r) => r.EPC);
+    const matchedTags = await RfidTag.find({ clientId: req.clientId, EPC: { $in: recEpcs } })
+      .select('EPC status')
+      .lean();
+    const tagStatusMap = new Map(matchedTags.map((t) => [t.EPC, t.status]));
+    const enrichedRecords = records.map((r) => ({
+      ...r,
+      tagStatus: tagStatusMap.get(r.EPC) || null,
+    }));
+
+    res.json({ success: true, session, records: enrichedRecords });
   } catch (error) {
     next(error);
   }

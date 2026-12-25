@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const Product = require('../models/Product');
 const RfidTag = require('../models/RfidTag');
 const ScanSession = require('../models/ScanSession');
@@ -173,6 +174,31 @@ exports.stockIn = async (req, res, next) => {
     if (acceptedEpcs.length > 0) {
       transaction.epcs = acceptedEpcs;
       await transaction.save();
+    } else {
+      // Auto-generate unique Active RFID tags for newly added stock units
+      const generatedEpcs = [];
+      for (let i = 0; i < qty; i += 1) {
+        const epc = 'E280' + crypto.randomBytes(10).toString('hex').toUpperCase();
+        await RfidTag.create({
+          clientId: req.clientId,
+          productId,
+          EPC: epc,
+          tagType: 'Passive UHF',
+          status: 'active',
+          assignedAt: new Date(),
+          history: [
+            {
+              action: 'STOCK_IN_AUTO_GENERATED',
+              productId,
+              performedBy: req.user._id,
+              notes: remarks || `Auto-generated on Stock In (+${qty})`,
+            },
+          ],
+        });
+        generatedEpcs.push(epc);
+      }
+      transaction.epcs = generatedEpcs;
+      await transaction.save();
     }
 
     await logAudit({
@@ -184,7 +210,14 @@ exports.stockIn = async (req, res, next) => {
       details: { SKU: product.SKU, quantity: qty, newQuantity: product.totalQuantity, acceptedEpcs, skippedEpcs },
     });
 
-    res.status(201).json({ success: true, product, transaction, acceptedEpcs, skippedEpcs });
+    res.status(201).json({
+      success: true,
+      product,
+      transaction,
+      acceptedEpcs,
+      skippedEpcs,
+      generatedEpcs: transaction.epcs || [],
+    });
   } catch (error) {
     next(error);
   }
@@ -193,7 +226,81 @@ exports.stockIn = async (req, res, next) => {
 // POST /api/v1/inventory/stock-out
 exports.stockOut = async (req, res, next) => {
   try {
-    const { productId, quantity, reference, remarks, locationId } = req.body;
+    const { productId, quantity, reference, remarks, locationId, epc = '', epcs = [] } = req.body;
+    const rawList = [
+      ...(Array.isArray(epcs) ? epcs : []),
+      ...(epc ? String(epc).split(/[\s,]+/) : []),
+    ];
+    const cleanEpcs = [...new Set(rawList.map((e) => String(e).trim().toUpperCase()).filter(Boolean))];
+
+    if (cleanEpcs.length > 0) {
+      if (quantity !== undefined && Number(quantity) > 0 && cleanEpcs.length !== Number(quantity)) {
+        return res.status(400).json({
+          success: false,
+          message: `Please scan ${Number(quantity)} unique RFID tag(s) to match Quantity (${cleanEpcs.length}/${Number(quantity)} scanned).`,
+        });
+      }
+      const tags = await RfidTag.find({ clientId: req.clientId, EPC: { $in: cleanEpcs } });
+      if (tags.length !== cleanEpcs.length) {
+        const foundSet = new Set(tags.map((t) => t.EPC));
+        const missing = cleanEpcs.filter((e) => !foundSet.has(e));
+        return res.status(404).json({ success: false, message: `RFID Tag(s) not found: ${missing.join(', ')}` });
+      }
+      const nonActive = tags.filter((t) => t.status !== 'active');
+      if (nonActive.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: `Tag(s) already ${nonActive[0].status} and cannot be stocked out again: ${nonActive.map((t) => t.EPC).join(', ')}`,
+        });
+      }
+      const unlinked = tags.filter((t) => !t.productId);
+      if (unlinked.length > 0) {
+        return res.status(400).json({ success: false, message: `Unlinked RFID Tag(s): ${unlinked.map((t) => t.EPC).join(', ')}` });
+      }
+
+      const byProduct = new Map();
+      tags.forEach((t) => {
+        const pid = String(t.productId);
+        if (!byProduct.has(pid)) byProduct.set(pid, []);
+        byProduct.get(pid).push(t);
+      });
+
+      let lastResult = null;
+      for (const [pid, prodTags] of byProduct.entries()) {
+        const epcGroup = prodTags.map((t) => t.EPC);
+        const { product, transaction } = await applyStockChange({
+          clientId: req.clientId,
+          productId: pid,
+          userId: req.user._id,
+          transactionType: 'stock_out',
+          quantityDelta: -prodTags.length,
+          reference,
+          remarks: `${remarks ? remarks + ' | ' : ''}EPCs: ${epcGroup.join(', ')}`,
+          locationId,
+        });
+        transaction.epcs = epcGroup;
+        await transaction.save();
+
+        await RfidTag.updateMany(
+          { _id: { $in: prodTags.map((t) => t._id) } },
+          {
+            $set: { status: 'retired' },
+            $push: {
+              history: {
+                action: 'STOCK_OUT_RFID',
+                productId: pid,
+                performedBy: req.user._id,
+                notes: remarks || 'Removed via Stock Out RFID scan',
+              },
+            },
+          }
+        );
+        lastResult = { product, transaction };
+      }
+
+      return res.status(201).json({ success: true, ...lastResult, processedCount: cleanEpcs.length });
+    }
+
     const qty = Number(quantity);
     if (!productId || !qty || qty <= 0) {
       return res.status(400).json({ success: false, message: 'Valid productId and positive quantity are required' });
@@ -407,37 +514,90 @@ exports.getInventoryHistory = async (req, res, next) => {
 // POST /api/v1/inventory/return
 exports.returnOrExchangeStock = async (req, res, next) => {
   try {
-    const { productId, quantity = 1, condition = 'good', type = 'return', epc = '', reference = '', remarks = '' } = req.body;
-    const cleanEpc = epc.trim().toUpperCase();
-    let targetProductId = productId;
-    let qty = Number(quantity) || 1;
+    const { productId, quantity = 1, condition = 'good', type = 'return', epc = '', epcs = [], reference = '', remarks = '' } = req.body;
+    const rawList = [
+      ...(Array.isArray(epcs) ? epcs : []),
+      ...(epc ? String(epc).split(/[\s,]+/) : []),
+    ];
+    const cleanEpcs = [...new Set(rawList.map((e) => String(e).trim().toUpperCase()).filter(Boolean))];
 
-    if (cleanEpc) {
-      const tag = await RfidTag.findOne({ clientId: req.clientId, EPC: cleanEpc });
-      if (!tag) {
-        return res.status(404).json({ success: false, message: `RFID Tag ${cleanEpc} not found` });
+    if (cleanEpcs.length > 0) {
+      const tags = await RfidTag.find({ clientId: req.clientId, EPC: { $in: cleanEpcs } });
+      if (tags.length !== cleanEpcs.length) {
+        const foundSet = new Set(tags.map((t) => t.EPC));
+        const missing = cleanEpcs.filter((e) => !foundSet.has(e));
+        return res.status(404).json({ success: false, message: `RFID Tag(s) not found: ${missing.join(', ')}` });
       }
-      if (tag.status === 'active') {
+      const alreadyActive = tags.filter((t) => t.status === 'active');
+      if (alreadyActive.length > 0) {
         return res.status(409).json({
           success: false,
-          message: `RFID Tag ${cleanEpc} is already active in stock (duplicate return prevented).`,
+          message: `RFID Tag(s) already active in stock (duplicate return prevented): ${alreadyActive.map((t) => t.EPC).join(', ')}`,
         });
       }
-      if (!tag.productId) {
-        return res.status(400).json({ success: false, message: `RFID Tag ${cleanEpc} is not linked to any product.` });
+      const unlinked = tags.filter((t) => !t.productId);
+      if (unlinked.length > 0) {
+        return res.status(400).json({ success: false, message: `Unlinked RFID Tag(s): ${unlinked.map((t) => t.EPC).join(', ')}` });
       }
-      targetProductId = tag.productId;
-      qty = 1;
 
-      tag.status = condition === 'damaged' ? 'damaged' : 'active';
-      tag.history.push({
-        action: type === 'exchange' ? 'EXCHANGE_RETURNED' : 'CUSTOMER_RETURNED',
-        productId: tag.productId,
-        performedBy: req.user._id,
-        notes: remarks || `Condition: ${condition}${reference ? ` | Ref: ${reference}` : ''}`,
+      const byProduct = new Map();
+      tags.forEach((t) => {
+        const pid = String(t.productId);
+        if (!byProduct.has(pid)) byProduct.set(pid, []);
+        byProduct.get(pid).push(t);
       });
-      await tag.save();
+
+      let lastResult = null;
+      for (const [pid, prodTags] of byProduct.entries()) {
+        const prod = await Product.findOne({ _id: pid, clientId: req.clientId });
+        if (!prod) continue;
+        const qty = prodTags.length;
+        const prevQty = prod.totalQuantity;
+        prod.returnedQuantity = (prod.returnedQuantity || 0) + qty;
+        if (condition === 'damaged') {
+          prod.damagedQuantity = (prod.damagedQuantity || 0) + qty;
+        } else {
+          prod.totalQuantity = prevQty + qty;
+        }
+        await prod.save();
+
+        const epcGroup = prodTags.map((t) => t.EPC);
+        await RfidTag.updateMany(
+          { _id: { $in: prodTags.map((t) => t._id) } },
+          {
+            $set: { status: condition === 'damaged' ? 'damaged' : 'active' },
+            $push: {
+              history: {
+                action: type === 'exchange' ? 'EXCHANGE_RETURNED' : 'CUSTOMER_RETURNED',
+                productId: pid,
+                performedBy: req.user._id,
+                notes: remarks || `Condition: ${condition}${reference ? ` | Ref: ${reference}` : ''}`,
+              },
+            },
+          }
+        );
+
+        const transaction = await InventoryTransaction.create({
+          clientId: req.clientId,
+          productId: prod._id,
+          locationId: prod.locationId,
+          transactionType: type === 'exchange' ? 'exchange' : 'return',
+          quantity: qty,
+          previousQuantity: prevQty,
+          newQuantity: prod.totalQuantity,
+          reference,
+          epcs: epcGroup,
+          performedBy: req.user._id,
+          remarks: remarks || `Customer ${type} (${condition})`,
+        });
+        lastResult = { product: prod, transaction };
+      }
+
+      return res.status(201).json({ success: true, ...lastResult, processedCount: cleanEpcs.length });
     }
+
+    let targetProductId = productId;
+    let qty = Number(quantity) || 1;
 
     if (!targetProductId || qty <= 0) {
       return res.status(400).json({ success: false, message: 'Valid product or RFID tag EPC is required' });
