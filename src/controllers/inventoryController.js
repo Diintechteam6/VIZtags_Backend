@@ -457,6 +457,27 @@ exports.verifyInventory = async (req, res, next) => {
             remarks: `Auto-adjusted from RFID verification (${item.expectedQuantity} -> ${item.scannedQuantity})`,
           });
           appliedAdjustments.push(transaction);
+
+          if (item.discrepancy < 0) {
+            const missingCount = Math.abs(item.discrepancy);
+            const unscannedTags = await RfidTag.find({
+              clientId: req.clientId,
+              productId: item.productId,
+              status: 'active',
+              EPC: { $nin: Array.from(scannedEpcSet) },
+            }).limit(missingCount);
+
+            for (const tag of unscannedTags) {
+              tag.status = 'missing';
+              tag.history.push({
+                action: 'marked_missing',
+                productId: item.productId,
+                performedBy: req.user._id,
+                notes: `Marked missing during RFID verification (${session._id})`,
+              });
+              await tag.save();
+            }
+          }
         }
       }
     }
