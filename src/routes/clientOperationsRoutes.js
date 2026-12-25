@@ -21,7 +21,12 @@ router.get('/notifications', clientOps.getNotifications);
 router.post('/notifications/support-request', clientOps.sendSupportRequest);
 router.patch('/notifications/read-all', clientOps.markAllNotificationsRead);
 router.patch('/notifications/:id/read', clientOps.markNotificationRead);
+router.delete('/notifications/:id', clientOps.deleteNotification);
 
 router.get('/audit-logs', clientOps.getClientAuditLogs);
+
+router.get('/checkout/invoices', clientOps.getInvoices);
+router.post('/checkout', clientOps.createCheckoutInvoice);
+router.post('/checkout/invoices/:id/return', clientOps.returnInvoice);
 
 module.exports = router;

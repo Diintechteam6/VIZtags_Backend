@@ -4,7 +4,7 @@ const platformSettingsSchema = new mongoose.Schema(
   {
     platformName: {
       type: String,
-      default: 'VIZtags RFID Inventory Platform',
+      default: 'VizTags RFID Inventory Platform',
     },
     defaultDuplicateReadWindowMs: {
       type: Number,

@@ -260,3 +260,45 @@ exports.retryPrintJob = async (req, res, next) => {
     next(error);
   }
 };
+
+// DELETE /api/v1/printers/:id
+exports.deletePrinter = async (req, res, next) => {
+  try {
+    const printer = await Printer.findOneAndDelete({ _id: req.params.id, clientId: req.clientId });
+    if (!printer) {
+      return res.status(404).json({ success: false, message: 'Printer not found' });
+    }
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'DELETE_PRINTER',
+      module: 'printing',
+      entityId: printer._id,
+      details: { printerName: printer.printerName },
+    });
+    res.json({ success: true, message: 'Printer deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/print-jobs/:id
+exports.deletePrintJob = async (req, res, next) => {
+  try {
+    const job = await PrintJob.findOneAndDelete({ _id: req.params.id, clientId: req.clientId });
+    if (!job) {
+      return res.status(404).json({ success: false, message: 'Print job not found' });
+    }
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'DELETE_PRINT_JOB',
+      module: 'printing',
+      entityId: job._id,
+      details: { EPC: job.EPC, status: job.status },
+    });
+    res.json({ success: true, message: 'Print job deleted' });
+  } catch (error) {
+    next(error);
+  }
+};

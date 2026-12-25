@@ -2,7 +2,7 @@ const net = require('net');
 const crypto = require('crypto');
 
 /**
- * Hardware Integration Service for VIZtags
+ * Hardware Integration Service for VizTags
  * Provides:
  * 1. GS1 EPC UHF Gen2 96-bit identifier generation
  * 2. Zebra ZPL RFID encoding & label command generation (^RFW,H)
@@ -28,7 +28,7 @@ function buildZplRfidLabel({ productName, SKU, epc, labelFormat = '50x25mm', pri
   // Standard ZPL with RFID write (^RFW,H) and Code 128 barcode + human readable text
   return [
     '^XA',
-    `^FX VIZtags RFID Label (${labelFormat}) ^FS`,
+    `^FX VizTags RFID Label (${labelFormat}) ^FS`,
     '^RS8,,,1,N',
     `^RFW,H,1,12,1^FD${safeEpc}^FS`,
     `^FO20,20^A0N,26,26^FD${safeName}^FS`,

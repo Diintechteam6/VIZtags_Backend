@@ -40,7 +40,7 @@ app.use('/api/v1', apiLimiter);
 
 // Health check
 app.get('/api/v1/health', (req, res) => {
-  res.json({ success: true, service: 'VIZtags API', version: '1.0.0', timestamp: new Date() });
+  res.json({ success: true, service: 'VizTags API', version: '1.0.0', timestamp: new Date() });
 });
 
 // Mount API v1 routes

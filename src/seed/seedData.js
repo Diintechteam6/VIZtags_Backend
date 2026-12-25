@@ -21,7 +21,7 @@ async function seed() {
     return;
   }
 
-  console.log('Seeding VIZtags initial platform & multi-tenant data...');
+  console.log('Seeding VizTags initial platform & multi-tenant data...');
 
   await PlatformSettings.create({});
 

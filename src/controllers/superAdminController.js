@@ -237,10 +237,33 @@ exports.impersonateAdmin = async (req, res, next) => {
 // GET /api/v1/superadmin/clients
 exports.listClients = async (req, res, next) => {
   try {
-    const clients = await Client.find()
-      .populate('assignedAdminId', 'name email city')
-      .sort({ createdAt: -1 });
-    res.json({ success: true, clients });
+    const [clients, tagCounts] = await Promise.all([
+      Client.find()
+        .populate('assignedAdminId', 'name email city')
+        .sort({ createdAt: -1 })
+        .lean(),
+      RfidTag.aggregate([
+        {
+          $group: {
+            _id: '$clientId',
+            totalTags: { $sum: 1 },
+            activeTags: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } },
+          },
+        },
+      ]),
+    ]);
+
+    const tagMap = new Map(tagCounts.map((t) => [String(t._id), t]));
+    const enriched = clients.map((c) => {
+      const counts = tagMap.get(String(c._id));
+      return {
+        ...c,
+        totalTags: counts?.totalTags || 0,
+        activeTags: counts?.activeTags || 0,
+      };
+    });
+
+    res.json({ success: true, clients: enriched });
   } catch (error) {
     next(error);
   }
@@ -254,6 +277,9 @@ exports.createClient = async (req, res, next) => {
       ownerName,
       email,
       phone,
+      gstNumber = '',
+      panNumber = '',
+      logo = '',
       address,
       state = '',
       city = '',
@@ -289,6 +315,9 @@ exports.createClient = async (req, res, next) => {
       ownerName,
       email,
       phone,
+      gstNumber: gstNumber.trim().toUpperCase(),
+      panNumber: panNumber.trim().toUpperCase(),
+      logo: typeof logo === 'string' ? logo.trim() : '',
       address,
       state: cleanState,
       city: cleanCity,
@@ -346,6 +375,9 @@ exports.updateClient = async (req, res, next) => {
       'ownerName',
       'email',
       'phone',
+      'gstNumber',
+      'panNumber',
+      'logo',
       'address',
       'state',
       'city',

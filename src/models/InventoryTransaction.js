@@ -21,10 +21,28 @@ const inventoryTransactionSchema = new mongoose.Schema(
     },
     transactionType: {
       type: String,
-      enum: ['stock_in', 'stock_out', 'adjustment', 'verification_adjustment', 'transfer'],
+      enum: [
+        'stock_in',
+        'stock_out',
+        'adjustment',
+        'verification_adjustment',
+        'transfer',
+        'sale',
+        'return',
+        'exchange',
+        'damaged',
+        'missing',
+      ],
       required: true,
       index: true,
     },
+    epcs: [
+      {
+        type: String,
+        uppercase: true,
+        trim: true,
+      },
+    ],
     quantity: {
       type: Number,
       required: true,

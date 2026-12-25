@@ -219,7 +219,7 @@ exports.submitScanRecords = async (req, res, next) => {
     await session.save();
 
     const populatedRecords = await ScanRecord.find({ sessionId: session._id })
-      .populate('productId', 'productName SKU totalQuantity')
+      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation')
       .sort({ lastReadAt: -1 });
 
     res.json({
@@ -291,10 +291,53 @@ exports.getScanSessionById = async (req, res, next) => {
     }
 
     const records = await ScanRecord.find({ sessionId: session._id })
-      .populate('productId', 'productName SKU totalQuantity')
+      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation')
       .sort({ lastReadAt: -1 });
 
     res.json({ success: true, session, records });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/readers/:id
+exports.deleteReader = async (req, res, next) => {
+  try {
+    const reader = await Reader.findOneAndDelete({ _id: req.params.id, clientId: req.clientId });
+    if (!reader) {
+      return res.status(404).json({ success: false, message: 'RFID Reader not found' });
+    }
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'DELETE_READER',
+      module: 'scanning',
+      entityId: reader._id,
+      details: { readerName: reader.readerName, serialNumber: reader.serialNumber },
+    });
+    res.json({ success: true, message: 'RFID Reader deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/scan-sessions/:id
+exports.deleteScanSession = async (req, res, next) => {
+  try {
+    const session = await ScanSession.findOneAndDelete({ _id: req.params.id, clientId: req.clientId });
+    if (!session) {
+      return res.status(404).json({ success: false, message: 'Scan session not found' });
+    }
+    await ScanRecord.deleteMany({ sessionId: session._id, clientId: req.clientId });
+    await logAudit({
+      clientId: req.clientId,
+      userId: req.user._id,
+      action: 'DELETE_SCAN_SESSION',
+      module: 'scanning',
+      entityId: session._id,
+      details: { sessionType: session.sessionType },
+    });
+    res.json({ success: true, message: 'Scan session deleted' });
   } catch (error) {
     next(error);
   }

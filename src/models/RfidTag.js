@@ -27,7 +27,7 @@ const rfidTagSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['available', 'active', 'replaced', 'damaged', 'retired'],
+      enum: ['available', 'active', 'replaced', 'damaged', 'missing', 'retired'],
       default: 'available',
       index: true,
     },

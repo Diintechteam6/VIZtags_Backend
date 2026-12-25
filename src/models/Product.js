@@ -53,6 +53,26 @@ const productSchema = new mongoose.Schema(
       min: 0,
       default: 0,
     },
+    soldQuantity: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    returnedQuantity: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    damagedQuantity: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    missingQuantity: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
     lowStockThreshold: {
       type: Number,
       min: 0,

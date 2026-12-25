@@ -43,18 +43,25 @@ exports.createProduct = async (req, res, next) => {
       rackLocation: (rackLocation || '').trim(),
     });
 
-    let generatedTag = null;
+    let generatedTags = [];
     if (autoGenerateTag !== false) {
-      const epc = generateEpcHex('E280');
-      generatedTag = await RfidTag.create({
+      const tagCount = Math.min(Math.max(Number(totalQuantity) || 1, 1), 100);
+      const tagDocs = Array.from({ length: tagCount }, (_, idx) => ({
         clientId: req.clientId,
-        EPC: epc,
+        EPC: generateEpcHex('E280'),
         tagType: 'Passive UHF',
         productId: product._id,
         status: 'active',
         assignedAt: new Date(),
-        history: [{ action: 'AUTO_GENERATED', notes: `Auto-generated for ${product.SKU}`, performedBy: req.user._id }],
-      });
+        history: [
+          {
+            action: 'AUTO_GENERATED',
+            notes: `Auto-generated #${idx + 1}/${tagCount} for ${product.SKU}`,
+            performedBy: req.user._id,
+          },
+        ],
+      }));
+      generatedTags = await RfidTag.insertMany(tagDocs);
     }
 
     if (product.totalQuantity > 0) {
@@ -84,7 +91,12 @@ exports.createProduct = async (req, res, next) => {
     const populated = await Product.findById(product._id)
       .populate('categoryId', 'categoryName')
       .populate('subCategoryId', 'categoryName');
-    res.status(201).json({ success: true, product: populated, tag: generatedTag });
+    res.status(201).json({
+      success: true,
+      product: populated,
+      tag: generatedTags[0] || null,
+      tags: generatedTags,
+    });
   } catch (error) {
     next(error);
   }

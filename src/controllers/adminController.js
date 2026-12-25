@@ -104,7 +104,7 @@ exports.updateAssignedClient = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Client not found' });
     }
 
-    const allowed = ['businessName', 'ownerName', 'email', 'phone', 'address', 'businessType', 'multiLocationEnabled', 'settings'];
+    const allowed = ['businessName', 'ownerName', 'email', 'phone', 'gstNumber', 'panNumber', 'logo', 'address', 'businessType', 'multiLocationEnabled', 'settings'];
     allowed.forEach((field) => {
       if (req.body[field] !== undefined) client[field] = req.body[field];
     });
@@ -133,6 +133,9 @@ exports.createCityClient = async (req, res, next) => {
       ownerName,
       email,
       phone = '',
+      gstNumber = '',
+      panNumber = '',
+      logo = '',
       address = '',
       businessType = 'Retail & General Store',
       loginPassword,
@@ -159,6 +162,9 @@ exports.createCityClient = async (req, res, next) => {
       ownerName,
       email,
       phone,
+      gstNumber: gstNumber.trim().toUpperCase(),
+      panNumber: panNumber.trim().toUpperCase(),
+      logo: typeof logo === 'string' ? logo.trim() : '',
       address,
       state: adminState,
       city: adminCity,
