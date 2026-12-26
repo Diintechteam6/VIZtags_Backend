@@ -88,6 +88,15 @@ const productSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    image: {
+      type: String,
+      default: '',
+    },
+    tagType: {
+      type: String,
+      enum: ['Passive UHF', 'HF', 'LF', 'Active', 'Semi-passive'],
+      default: 'Passive UHF',
+    },
     status: {
       type: String,
       enum: ['active', 'archived'],

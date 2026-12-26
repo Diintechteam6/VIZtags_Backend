@@ -6,6 +6,7 @@ const RfidTag = require('../models/RfidTag');
 const ScanSession = require('../models/ScanSession');
 const AuditLog = require('../models/AuditLog');
 const Notification = require('../models/Notification');
+const StoreOrder = require('../models/StoreOrder');
 const { logAudit } = require('../utils/auditLogger');
 const { seedDemoDataForClient } = require('../utils/demoClientSeeder');
 
@@ -339,7 +340,7 @@ exports.impersonateClient = async (req, res, next) => {
 exports.getNotifications = async (req, res, next) => {
   try {
     const [inbox, sent] = await Promise.all([
-      Notification.find({ targetRole: 'admin', userId: req.user._id })
+      Notification.find({ targetRole: 'admin', userId: req.user._id, type: { $ne: 'store_order' } })
         .populate('clientId', 'businessName city')
         .populate('senderId', 'name email role')
         .sort({ createdAt: -1 })
@@ -418,6 +419,67 @@ exports.markNotificationRead = async (req, res, next) => {
     );
     if (!notification) return res.status(404).json({ success: false, message: 'Notification not found' });
     res.json({ success: true, notification });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/admin/store-orders
+exports.getAdminStoreOrders = async (req, res, next) => {
+  try {
+    const assignedIds = await getAdminClientIds(req.user);
+    const orders = await StoreOrder.find({ clientId: { $in: assignedIds } })
+      .populate('clientId', 'businessName ownerName city state phone')
+      .populate('processedBy', 'name role')
+      .sort({ createdAt: -1 });
+    res.json({ success: true, orders });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/admin/store-orders/:id/status
+exports.updateAdminStoreOrderStatus = async (req, res, next) => {
+  try {
+    const { status, adminNote = '' } = req.body;
+    if (!['accepted', 'rejected'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status. Admin can only accept or reject orders.' });
+    }
+    const assignedIds = await getAdminClientIds(req.user);
+    const order = await StoreOrder.findById(req.params.id);
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+    if (!assignedIds.includes(order.clientId.toString())) {
+      return res.status(403).json({ success: false, message: 'Forbidden: Order does not belong to your area clients' });
+    }
+
+    order.status = status;
+    if (adminNote !== undefined) order.adminNote = String(adminNote).trim();
+    order.processedBy = req.user._id;
+    order.processedAt = new Date();
+    await order.save();
+
+    await Notification.create({
+      clientId: order.clientId,
+      type: 'store_order',
+      targetRole: 'client',
+      senderId: req.user._id,
+      senderName: `${req.user.name} (Admin)`,
+      senderRole: 'admin',
+      title: `Store Order ${order.orderNumber} ${status.charAt(0).toUpperCase() + status.slice(1)}`,
+      message: `Your order ${order.orderNumber} (₹${order.totalAmount.toLocaleString('en-IN')}) has been ${status}.${order.adminNote ? ` Note: ${order.adminNote}` : ''}`,
+      entityId: order._id,
+    });
+
+    await logAudit({
+      clientId: order.clientId,
+      userId: req.user._id,
+      action: `STORE_ORDER_${status.toUpperCase()}`,
+      module: 'admin',
+      entityId: order._id,
+      details: { orderNumber: order.orderNumber, status, adminNote: order.adminNote },
+    });
+
+    res.json({ success: true, order });
   } catch (error) {
     next(error);
   }

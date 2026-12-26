@@ -17,5 +17,7 @@ router.get('/activity', adminController.getAssignedActivity);
 router.get('/notifications', adminController.getNotifications);
 router.post('/notifications', adminController.sendNotification);
 router.patch('/notifications/:id/read', adminController.markNotificationRead);
+router.get('/store-orders', adminController.getAdminStoreOrders);
+router.patch('/store-orders/:id/status', adminController.updateAdminStoreOrderStatus);
 
 module.exports = router;

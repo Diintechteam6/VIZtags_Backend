@@ -45,9 +45,16 @@ const storeOrderSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled'],
+      enum: ['pending', 'accepted', 'rejected', 'completed', 'confirmed', 'shipped', 'delivered', 'cancelled'],
       default: 'pending',
     },
+    adminNote: { type: String, default: '' },
+    processedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    processedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

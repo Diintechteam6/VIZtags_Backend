@@ -2,6 +2,7 @@ const Product = require('../models/Product');
 const RfidTag = require('../models/RfidTag');
 const InventoryTransaction = require('../models/InventoryTransaction');
 const { generateEpcHex } = require('../services/hardwareService');
+const { uploadImageToR2 } = require('../services/r2Storage');
 const { logAudit } = require('../utils/auditLogger');
 
 // POST /api/v1/products
@@ -20,12 +21,18 @@ exports.createProduct = async (req, res, next) => {
       lowStockThreshold = 10,
       locationId,
       rackLocation = '',
+      image = '',
+      tagType = 'Passive UHF',
       autoGenerateTag = true,
     } = req.body;
 
     if (!productName || !SKU) {
       return res.status(400).json({ success: false, message: 'productName and SKU are required' });
     }
+
+    const storedImage = image
+      ? await uploadImageToR2({ dataUrl: image, folder: `products/${req.clientId}`, fileNameHint: SKU })
+      : '';
 
     const product = await Product.create({
       clientId: req.clientId,
@@ -41,6 +48,8 @@ exports.createProduct = async (req, res, next) => {
       lowStockThreshold: Number(lowStockThreshold) || 10,
       locationId: locationId || null,
       rackLocation: (rackLocation || '').trim(),
+      image: storedImage,
+      tagType: tagType || 'Passive UHF',
     });
 
     let generatedTags = [];
@@ -49,7 +58,7 @@ exports.createProduct = async (req, res, next) => {
       const tagDocs = Array.from({ length: tagCount }, (_, idx) => ({
         clientId: req.clientId,
         EPC: generateEpcHex('E280'),
-        tagType: 'Passive UHF',
+        tagType: product.tagType || 'Passive UHF',
         productId: product._id,
         status: 'active',
         assignedAt: new Date(),
@@ -216,6 +225,7 @@ exports.updateProduct = async (req, res, next) => {
       'lowStockThreshold',
       'locationId',
       'rackLocation',
+      'tagType',
       'status',
     ];
     allowed.forEach((field) => {
@@ -226,6 +236,16 @@ exports.updateProduct = async (req, res, next) => {
             : req.body[field];
       }
     });
+
+    if (req.body.image !== undefined) {
+      product.image = req.body.image
+        ? await uploadImageToR2({
+            dataUrl: req.body.image,
+            folder: `products/${req.clientId}`,
+            fileNameHint: product.SKU,
+          })
+        : '';
+    }
 
     await product.save();
 

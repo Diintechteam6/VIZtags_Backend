@@ -6,6 +6,11 @@ const RfidTag = require('../models/RfidTag');
 const AuditLog = require('../models/AuditLog');
 const Notification = require('../models/Notification');
 const PlatformSettings = require('../models/PlatformSettings');
+const StoreOrder = require('../models/StoreOrder');
+const StoreProduct = require('../models/StoreProduct');
+const StoreCategory = require('../models/StoreCategory');
+const { ensureStoreCatalogSeeded, ensureStoreCategoriesSeeded } = require('../utils/seedStoreCatalog');
+const { uploadImageToR2 } = require('../services/r2Storage');
 const { logAudit } = require('../utils/auditLogger');
 const { seedDemoDataForClient } = require('../utils/demoClientSeeder');
 
@@ -20,8 +25,14 @@ exports.getDashboard = async (req, res, next) => {
       activeAdmins,
       totalProducts,
       totalActiveTags,
+      totalTagsCount,
       recentClients,
       recentActivity,
+      allStoreOrders,
+      storeProductsCount,
+      storeCategoriesCount,
+      unreadNotifications,
+      recentNotifications,
     ] = await Promise.all([
       Client.countDocuments(),
       Client.countDocuments({ status: 'active' }),
@@ -30,9 +41,26 @@ exports.getDashboard = async (req, res, next) => {
       User.countDocuments({ role: 'admin', status: 'active' }),
       Product.countDocuments({ status: 'active' }),
       RfidTag.countDocuments({ status: 'active' }),
-      Client.find().sort({ createdAt: -1 }).limit(5).populate('assignedAdminId', 'name email'),
+      RfidTag.countDocuments(),
+      Client.find().sort({ createdAt: -1 }).limit(8).populate('assignedAdminId', 'name email'),
       AuditLog.find().sort({ createdAt: -1 }).limit(15).populate('userId', 'name email role').populate('clientId', 'businessName'),
+      StoreOrder.find().sort({ createdAt: -1 }).populate('clientId', 'businessName city').lean(),
+      StoreProduct.countDocuments({ isActive: true }),
+      StoreCategory.countDocuments({ isActive: true }),
+      Notification.countDocuments({ targetRole: 'superadmin', type: { $ne: 'store_order' }, isRead: false }),
+      Notification.find({ targetRole: 'superadmin', type: { $ne: 'store_order' } })
+        .populate('clientId', 'businessName city')
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .lean(),
     ]);
+
+    const pendingOrders = allStoreOrders.filter((o) => o.status === 'pending').length;
+    const acceptedOrders = allStoreOrders.filter((o) => o.status === 'accepted').length;
+    const completedOrders = allStoreOrders.filter((o) => o.status === 'completed').length;
+    const totalOrderValue = allStoreOrders
+      .filter((o) => o.status !== 'rejected' && o.status !== 'cancelled')
+      .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
 
     res.json({
       success: true,
@@ -44,9 +72,20 @@ exports.getDashboard = async (req, res, next) => {
         activeAdmins,
         totalProducts,
         totalActiveTags,
+        totalTagsCount,
+        totalStoreOrders: allStoreOrders.length,
+        pendingOrders,
+        acceptedOrders,
+        completedOrders,
+        totalOrderValue,
+        storeProductsCount,
+        storeCategoriesCount,
+        unreadNotifications,
       },
       recentClients,
       recentActivity,
+      recentOrders: allStoreOrders.slice(0, 8),
+      recentNotifications,
     });
   } catch (error) {
     next(error);
@@ -230,6 +269,210 @@ exports.impersonateAdmin = async (req, res, next) => {
     });
 
     res.json({ success: true, accessToken, refreshToken, user: userObj });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/store-orders
+exports.getAllStoreOrders = async (req, res, next) => {
+  try {
+    const orders = await StoreOrder.find()
+      .populate({
+        path: 'clientId',
+        select: 'businessName ownerName city state phone assignedAdminId',
+        populate: { path: 'assignedAdminId', select: 'name city' },
+      })
+      .populate('processedBy', 'name role')
+      .sort({ createdAt: -1 });
+    res.json({ success: true, orders });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/superadmin/store-orders/:id/status
+exports.updateSuperAdminStoreOrderStatus = async (req, res, next) => {
+  try {
+    const { status, adminNote = '' } = req.body;
+    if (!['accepted', 'rejected', 'completed'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status. Use accepted, rejected, or completed.' });
+    }
+    const order = await StoreOrder.findById(req.params.id);
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+
+    order.status = status;
+    if (adminNote !== undefined) order.adminNote = String(adminNote).trim();
+    order.processedBy = req.user._id;
+    order.processedAt = new Date();
+    await order.save();
+
+    await Notification.create({
+      clientId: order.clientId,
+      type: 'store_order',
+      targetRole: 'client',
+      senderId: req.user._id,
+      senderName: 'Super Admin',
+      senderRole: 'superadmin',
+      title: `Store Order ${order.orderNumber} ${status.charAt(0).toUpperCase() + status.slice(1)}`,
+      message: `Your order ${order.orderNumber} (₹${order.totalAmount.toLocaleString('en-IN')}) has been ${status}.${order.adminNote ? ` Note: ${order.adminNote}` : ''}`,
+      entityId: order._id,
+    });
+
+    await logAudit({
+      clientId: order.clientId,
+      userId: req.user._id,
+      action: `SUPERADMIN_STORE_ORDER_${status.toUpperCase()}`,
+      module: 'superadmin',
+      entityId: order._id,
+      details: { orderNumber: order.orderNumber, status, adminNote: order.adminNote },
+    });
+
+    res.json({ success: true, order });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/store-products
+exports.listStoreProducts = async (req, res, next) => {
+  try {
+    await ensureStoreCatalogSeeded();
+    const products = await StoreProduct.find().sort({ category: 1, createdAt: -1 }).lean();
+    res.json({ success: true, products });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/store-products
+exports.createStoreProduct = async (req, res, next) => {
+  try {
+    const { name, category = 'RFID Tags', unitLabel = '1 Unit', price, mrp = 0, specs = '', image = '', isActive = true } = req.body;
+    if (!name || price === undefined) {
+      return res.status(400).json({ success: false, message: 'Product name and price are required' });
+    }
+    const storedImage = image
+      ? await uploadImageToR2({ dataUrl: image, folder: 'store-products', fileNameHint: name })
+      : '';
+    const product = await StoreProduct.create({
+      name: String(name).trim(),
+      category,
+      unitLabel: String(unitLabel || '1 Unit').trim(),
+      price: Math.max(0, Number(price) || 0),
+      mrp: Math.max(0, Number(mrp) || 0),
+      specs: String(specs || '').trim(),
+      image: storedImage,
+      isActive: Boolean(isActive),
+    });
+    res.status(201).json({ success: true, product });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/superadmin/store-products/:id
+exports.updateStoreProduct = async (req, res, next) => {
+  try {
+    const product = await StoreProduct.findById(req.params.id);
+    if (!product) return res.status(404).json({ success: false, message: 'Store product not found' });
+
+    const { name, category, unitLabel, price, mrp, specs, image, isActive } = req.body;
+    if (name !== undefined) product.name = String(name).trim();
+    if (category !== undefined) product.category = category;
+    if (unitLabel !== undefined) product.unitLabel = String(unitLabel).trim();
+    if (price !== undefined) product.price = Math.max(0, Number(price) || 0);
+    if (mrp !== undefined) product.mrp = Math.max(0, Number(mrp) || 0);
+    if (specs !== undefined) product.specs = String(specs).trim();
+    if (isActive !== undefined) product.isActive = Boolean(isActive);
+    if (image !== undefined) {
+      product.image = image
+        ? await uploadImageToR2({ dataUrl: image, folder: 'store-products', fileNameHint: product.name })
+        : '';
+    }
+    await product.save();
+    res.json({ success: true, product });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/superadmin/store-products/:id
+exports.deleteStoreProduct = async (req, res, next) => {
+  try {
+    const deleted = await StoreProduct.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ success: false, message: 'Store product not found' });
+    res.json({ success: true, message: 'Store product deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/store-categories
+exports.listStoreCategories = async (req, res, next) => {
+  try {
+    await ensureStoreCategoriesSeeded();
+    const categories = await StoreCategory.find().sort({ createdAt: 1 }).lean();
+    res.json({ success: true, categories });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/store-categories
+exports.createStoreCategory = async (req, res, next) => {
+  try {
+    const { name, image = '/store/tag-hang.jpg' } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, message: 'Category name is required' });
+    }
+    const storedImage = image
+      ? await uploadImageToR2({ dataUrl: image, folder: 'store-categories', fileNameHint: name })
+      : '/store/tag-hang.jpg';
+    const category = await StoreCategory.create({
+      name: String(name).trim(),
+      image: storedImage,
+      isActive: true,
+    });
+    res.status(201).json({ success: true, category });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/superadmin/store-categories/:id
+exports.updateStoreCategory = async (req, res, next) => {
+  try {
+    const category = await StoreCategory.findById(req.params.id);
+    if (!category) return res.status(404).json({ success: false, message: 'Store category not found' });
+
+    const oldName = category.name;
+    const { name, image } = req.body;
+    if (name !== undefined && String(name).trim()) {
+      category.name = String(name).trim();
+    }
+    if (image !== undefined) {
+      category.image = image
+        ? await uploadImageToR2({ dataUrl: image, folder: 'store-categories', fileNameHint: category.name })
+        : '/store/tag-hang.jpg';
+    }
+    await category.save();
+
+    if (oldName !== category.name) {
+      await StoreProduct.updateMany({ category: oldName }, { category: category.name });
+    }
+    res.json({ success: true, category });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/superadmin/store-categories/:id
+exports.deleteStoreCategory = async (req, res, next) => {
+  try {
+    const deleted = await StoreCategory.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ success: false, message: 'Store category not found' });
+    res.json({ success: true, message: 'Store category deleted' });
   } catch (error) {
     next(error);
   }
@@ -527,7 +770,7 @@ exports.getSystemAuditLogs = async (req, res, next) => {
 exports.getNotifications = async (req, res, next) => {
   try {
     const [inbox, sent] = await Promise.all([
-      Notification.find({ targetRole: 'superadmin' })
+      Notification.find({ targetRole: 'superadmin', type: { $ne: 'store_order' } })
         .populate('clientId', 'businessName city')
         .populate('senderId', 'name email role city')
         .sort({ createdAt: -1 })
@@ -671,6 +914,210 @@ exports.impersonateClient = async (req, res, next) => {
     });
 
     res.json({ success: true, accessToken, refreshToken, user: userObj });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/store-orders
+exports.getAllStoreOrders = async (req, res, next) => {
+  try {
+    const orders = await StoreOrder.find()
+      .populate({
+        path: 'clientId',
+        select: 'businessName ownerName city state phone assignedAdminId',
+        populate: { path: 'assignedAdminId', select: 'name city' },
+      })
+      .populate('processedBy', 'name role')
+      .sort({ createdAt: -1 });
+    res.json({ success: true, orders });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PATCH /api/v1/superadmin/store-orders/:id/status
+exports.updateSuperAdminStoreOrderStatus = async (req, res, next) => {
+  try {
+    const { status, adminNote = '' } = req.body;
+    if (!['accepted', 'rejected', 'completed'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status. Use accepted, rejected, or completed.' });
+    }
+    const order = await StoreOrder.findById(req.params.id);
+    if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
+
+    order.status = status;
+    if (adminNote !== undefined) order.adminNote = String(adminNote).trim();
+    order.processedBy = req.user._id;
+    order.processedAt = new Date();
+    await order.save();
+
+    await Notification.create({
+      clientId: order.clientId,
+      type: 'store_order',
+      targetRole: 'client',
+      senderId: req.user._id,
+      senderName: 'Super Admin',
+      senderRole: 'superadmin',
+      title: `Store Order ${order.orderNumber} ${status.charAt(0).toUpperCase() + status.slice(1)}`,
+      message: `Your order ${order.orderNumber} (₹${order.totalAmount.toLocaleString('en-IN')}) has been ${status}.${order.adminNote ? ` Note: ${order.adminNote}` : ''}`,
+      entityId: order._id,
+    });
+
+    await logAudit({
+      clientId: order.clientId,
+      userId: req.user._id,
+      action: `SUPERADMIN_STORE_ORDER_${status.toUpperCase()}`,
+      module: 'superadmin',
+      entityId: order._id,
+      details: { orderNumber: order.orderNumber, status, adminNote: order.adminNote },
+    });
+
+    res.json({ success: true, order });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/store-products
+exports.listStoreProducts = async (req, res, next) => {
+  try {
+    await ensureStoreCatalogSeeded();
+    const products = await StoreProduct.find().sort({ category: 1, createdAt: -1 }).lean();
+    res.json({ success: true, products });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/store-products
+exports.createStoreProduct = async (req, res, next) => {
+  try {
+    const { name, category = 'RFID Tags', unitLabel = '1 Unit', price, mrp = 0, specs = '', image = '', isActive = true } = req.body;
+    if (!name || price === undefined) {
+      return res.status(400).json({ success: false, message: 'Product name and price are required' });
+    }
+    const storedImage = image
+      ? await uploadImageToR2({ dataUrl: image, folder: 'store-products', fileNameHint: name })
+      : '';
+    const product = await StoreProduct.create({
+      name: String(name).trim(),
+      category,
+      unitLabel: String(unitLabel || '1 Unit').trim(),
+      price: Math.max(0, Number(price) || 0),
+      mrp: Math.max(0, Number(mrp) || 0),
+      specs: String(specs || '').trim(),
+      image: storedImage,
+      isActive: Boolean(isActive),
+    });
+    res.status(201).json({ success: true, product });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/superadmin/store-products/:id
+exports.updateStoreProduct = async (req, res, next) => {
+  try {
+    const product = await StoreProduct.findById(req.params.id);
+    if (!product) return res.status(404).json({ success: false, message: 'Store product not found' });
+
+    const { name, category, unitLabel, price, mrp, specs, image, isActive } = req.body;
+    if (name !== undefined) product.name = String(name).trim();
+    if (category !== undefined) product.category = category;
+    if (unitLabel !== undefined) product.unitLabel = String(unitLabel).trim();
+    if (price !== undefined) product.price = Math.max(0, Number(price) || 0);
+    if (mrp !== undefined) product.mrp = Math.max(0, Number(mrp) || 0);
+    if (specs !== undefined) product.specs = String(specs).trim();
+    if (isActive !== undefined) product.isActive = Boolean(isActive);
+    if (image !== undefined) {
+      product.image = image
+        ? await uploadImageToR2({ dataUrl: image, folder: 'store-products', fileNameHint: product.name })
+        : '';
+    }
+    await product.save();
+    res.json({ success: true, product });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/superadmin/store-products/:id
+exports.deleteStoreProduct = async (req, res, next) => {
+  try {
+    const deleted = await StoreProduct.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ success: false, message: 'Store product not found' });
+    res.json({ success: true, message: 'Store product deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/store-categories
+exports.listStoreCategories = async (req, res, next) => {
+  try {
+    await ensureStoreCategoriesSeeded();
+    const categories = await StoreCategory.find().sort({ createdAt: 1 }).lean();
+    res.json({ success: true, categories });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/v1/superadmin/store-categories
+exports.createStoreCategory = async (req, res, next) => {
+  try {
+    const { name, image = '/store/tag-hang.jpg' } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ success: false, message: 'Category name is required' });
+    }
+    const storedImage = image
+      ? await uploadImageToR2({ dataUrl: image, folder: 'store-categories', fileNameHint: name })
+      : '/store/tag-hang.jpg';
+    const category = await StoreCategory.create({
+      name: String(name).trim(),
+      image: storedImage,
+      isActive: true,
+    });
+    res.status(201).json({ success: true, category });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/v1/superadmin/store-categories/:id
+exports.updateStoreCategory = async (req, res, next) => {
+  try {
+    const category = await StoreCategory.findById(req.params.id);
+    if (!category) return res.status(404).json({ success: false, message: 'Store category not found' });
+
+    const oldName = category.name;
+    const { name, image } = req.body;
+    if (name !== undefined && String(name).trim()) {
+      category.name = String(name).trim();
+    }
+    if (image !== undefined) {
+      category.image = image
+        ? await uploadImageToR2({ dataUrl: image, folder: 'store-categories', fileNameHint: category.name })
+        : '/store/tag-hang.jpg';
+    }
+    await category.save();
+
+    if (oldName !== category.name) {
+      await StoreProduct.updateMany({ category: oldName }, { category: category.name });
+    }
+    res.json({ success: true, category });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// DELETE /api/v1/superadmin/store-categories/:id
+exports.deleteStoreCategory = async (req, res, next) => {
+  try {
+    const deleted = await StoreCategory.findByIdAndDelete(req.params.id);
+    if (!deleted) return res.status(404).json({ success: false, message: 'Store category not found' });
+    res.json({ success: true, message: 'Store category deleted' });
   } catch (error) {
     next(error);
   }

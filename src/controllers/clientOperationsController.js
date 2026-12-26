@@ -1,4 +1,5 @@
 const Client = require('../models/Client');
+const Category = require('../models/Category');
 const Product = require('../models/Product');
 const RfidTag = require('../models/RfidTag');
 const InventoryTransaction = require('../models/InventoryTransaction');
@@ -9,6 +10,9 @@ const Notification = require('../models/Notification');
 const User = require('../models/User');
 const Invoice = require('../models/Invoice');
 const StoreOrder = require('../models/StoreOrder');
+const StoreProduct = require('../models/StoreProduct');
+const StoreCategory = require('../models/StoreCategory');
+const { ensureStoreCatalogSeeded } = require('../utils/seedStoreCatalog');
 const AuditLog = require('../models/AuditLog');
 const { createNotification } = require('../utils/notificationHelper');
 const { logAudit } = require('../utils/auditLogger');
@@ -16,27 +20,49 @@ const { logAudit } = require('../utils/auditLogger');
 // GET /api/v1/client/dashboard
 exports.getClientDashboard = async (req, res, next) => {
   try {
-    const [products, activeTags, recentTransactions, recentScans, unreadNotifications] =
-      await Promise.all([
-        Product.find({ clientId: req.clientId, status: 'active' }).lean(),
-        RfidTag.find({ clientId: req.clientId, status: 'active' }).select('productId').lean(),
-        InventoryTransaction.find({ clientId: req.clientId })
-          .populate('productId', 'productName SKU')
-          .populate('performedBy', 'name')
-          .sort({ createdAt: -1 })
-          .limit(10),
-        ScanSession.find({ clientId: req.clientId })
-          .populate('readerId', 'readerName')
-          .sort({ createdAt: -1 })
-          .limit(5),
-        Notification.countDocuments({ clientId: req.clientId, isRead: false }),
-      ]);
+    const [
+      products,
+      allTags,
+      recentTransactions,
+      recentScans,
+      unreadNotifications,
+      totalCategories,
+      printJobsCount,
+      recentInvoices,
+      totalBillsCount,
+      allInvoicesForRevenue,
+      storeOrdersCount,
+      scanSessionsCount,
+    ] = await Promise.all([
+      Product.find({ clientId: req.clientId, status: 'active' }).lean(),
+      RfidTag.find({ clientId: req.clientId }).select('productId status').lean(),
+      InventoryTransaction.find({ clientId: req.clientId })
+        .populate('productId', 'productName SKU')
+        .populate('performedBy', 'name')
+        .sort({ createdAt: -1 })
+        .limit(10),
+      ScanSession.find({ clientId: req.clientId })
+        .populate('readerId', 'readerName')
+        .sort({ createdAt: -1 })
+        .limit(6),
+      Notification.countDocuments({ clientId: req.clientId, isRead: false }),
+      Category.countDocuments({ clientId: req.clientId, status: 'active' }),
+      PrintJob.countDocuments({ clientId: req.clientId }),
+      Invoice.find({ clientId: req.clientId }).sort({ createdAt: -1 }).limit(6).lean(),
+      Invoice.countDocuments({ clientId: req.clientId }),
+      Invoice.find({ clientId: req.clientId, status: 'completed' }).select('totalAmount').lean(),
+      StoreOrder.countDocuments({ clientId: req.clientId }),
+      ScanSession.countDocuments({ clientId: req.clientId }),
+    ]);
 
+    const activeTags = allTags.filter((t) => t.status === 'active');
+    const issueTagsCount = allTags.filter((t) => t.status === 'damaged' || t.status === 'missing').length;
     const taggedProductIds = new Set(
       activeTags.filter((t) => t.productId).map((t) => t.productId.toString())
     );
     const totalInventory = products.reduce((sum, p) => sum + p.totalQuantity, 0);
     const lowStockProducts = products.filter((p) => p.totalQuantity <= p.lowStockThreshold);
+    const totalSalesRevenue = allInvoicesForRevenue.reduce((sum, inv) => sum + (inv.totalAmount || 0), 0);
 
     res.json({
       success: true,
@@ -46,12 +72,21 @@ exports.getClientDashboard = async (req, res, next) => {
         taggedProducts: taggedProductIds.size,
         untaggedProducts: products.length - taggedProductIds.size,
         activeTagsCount: activeTags.length,
+        totalTagsCount: allTags.length,
+        issueTagsCount,
         lowStockCount: lowStockProducts.length,
         unreadNotifications,
+        totalCategories,
+        printJobsCount,
+        totalBillsCount,
+        totalSalesRevenue,
+        storeOrdersCount,
+        scanSessionsCount,
       },
       lowStockProducts: lowStockProducts.slice(0, 8),
       recentTransactions,
       recentScans,
+      recentInvoices,
     });
   } catch (error) {
     next(error);
@@ -608,6 +643,20 @@ exports.deleteNotification = async (req, res, next) => {
   }
 };
 
+// VizTags Store Products & Orders (COD)
+exports.getStoreProducts = async (req, res, next) => {
+  try {
+    await ensureStoreCatalogSeeded();
+    const [products, categories] = await Promise.all([
+      StoreProduct.find({ isActive: true }).sort({ category: 1, createdAt: 1 }).lean(),
+      StoreCategory.find({ isActive: true }).sort({ createdAt: 1 }).lean(),
+    ]);
+    res.json({ success: true, products, categories });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // VizTags Store Orders (COD -> Super Admin Notification)
 exports.getStoreOrders = async (req, res, next) => {
   try {
@@ -663,20 +712,6 @@ exports.createStoreOrder = async (req, res, next) => {
       totalAmount,
       paymentMethod: 'COD',
       status: 'pending',
-    });
-
-    const itemsSummary = cleanItems.map((i) => `${i.name} × ${i.quantity}`).join(', ');
-    await Notification.create({
-      clientId: req.clientId,
-      userId: null,
-      type: 'store_order',
-      targetRole: 'superadmin',
-      senderId: req.user._id,
-      senderName: client?.businessName || req.user.name || 'Client',
-      senderRole: 'client',
-      title: `New Store Order (${orderNumber}) — ₹${totalAmount.toLocaleString('en-IN')} (COD)`,
-      message: `Items: ${itemsSummary} | Payment: Cash on Delivery (COD) | Phone: ${finalPhone || 'N/A'} | Address: ${finalAddress}${notes ? ` | Note: ${notes}` : ''}`,
-      entityId: order._id,
     });
 
     await logAudit({

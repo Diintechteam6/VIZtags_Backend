@@ -23,5 +23,15 @@ router.get('/audit-logs', superAdminController.getSystemAuditLogs);
 router.get('/notifications', superAdminController.getNotifications);
 router.post('/notifications', superAdminController.sendNotification);
 router.patch('/notifications/:id/read', superAdminController.markNotificationRead);
+router.get('/store-orders', superAdminController.getAllStoreOrders);
+router.patch('/store-orders/:id/status', superAdminController.updateSuperAdminStoreOrderStatus);
+router.get('/store-products', superAdminController.listStoreProducts);
+router.post('/store-products', superAdminController.createStoreProduct);
+router.put('/store-products/:id', superAdminController.updateStoreProduct);
+router.delete('/store-products/:id', superAdminController.deleteStoreProduct);
+router.get('/store-categories', superAdminController.listStoreCategories);
+router.post('/store-categories', superAdminController.createStoreCategory);
+router.put('/store-categories/:id', superAdminController.updateStoreCategory);
+router.delete('/store-categories/:id', superAdminController.deleteStoreCategory);
 
 module.exports = router;
