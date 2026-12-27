@@ -54,18 +54,23 @@ async function uploadImageToR2({ dataUrl, folder = 'products', fileNameHint = 'i
   const unique = crypto.randomBytes(4).toString('hex');
   const key = `${folder}/${safeHint || 'item'}-${Date.now()}-${unique}.${ext}`;
 
-  const client = getR2Client();
-  await client.send(
-    new PutObjectCommand({
-      Bucket: process.env.R2_BUCKET_NAME,
-      Key: key,
-      Body: buffer,
-      ContentType: contentType,
-    })
-  );
+  try {
+    const client = getR2Client();
+    await client.send(
+      new PutObjectCommand({
+        Bucket: process.env.R2_BUCKET_NAME,
+        Key: key,
+        Body: buffer,
+        ContentType: contentType,
+      })
+    );
 
-  const publicBase = process.env.R2_PUBLIC_URL.replace(/\/+$/, '');
-  return `${publicBase}/${key}`;
+    const publicBase = process.env.R2_PUBLIC_URL.replace(/\/+$/, '');
+    return `${publicBase}/${key}`;
+  } catch (err) {
+    console.warn('R2 upload failed, falling back to inline image:', err.Code || err.message);
+    return trimmed;
+  }
 }
 
 module.exports = {
