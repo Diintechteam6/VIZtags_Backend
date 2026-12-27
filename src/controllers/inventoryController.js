@@ -376,7 +376,7 @@ exports.adjustStock = async (req, res, next) => {
 // Compares expected inventory against a ScanSession's scanned RFID tags
 exports.verifyInventory = async (req, res, next) => {
   try {
-    const { scanSessionId, confirmAdjustments = false } = req.body;
+    const { scanSessionId, confirmAdjustments = false, scope = 'scanned' } = req.body;
     if (!scanSessionId) {
       return res.status(400).json({ success: false, message: 'scanSessionId is required' });
     }
@@ -402,9 +402,14 @@ exports.verifyInventory = async (req, res, next) => {
     });
 
     const unknownTags = scanRecords.filter((r) => r.isUnknown);
+    const scannedProductIds = new Set(Object.keys(scannedByProduct));
+    const targetProducts =
+      scope === 'scanned' && scannedProductIds.size > 0
+        ? products.filter((p) => scannedProductIds.has(p._id.toString()))
+        : products;
 
     // Compare expected vs scanned per product
-    const comparison = products.map((p) => {
+    const comparison = targetProducts.map((p) => {
       const pid = p._id.toString();
       const productTags = activeTags.filter((t) => t.productId && t.productId.toString() === pid);
       const scannedCount = scannedByProduct[pid] || 0;

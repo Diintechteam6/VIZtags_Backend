@@ -28,6 +28,11 @@ const storeProductSchema = new mongoose.Schema(
       min: 0,
       default: 0,
     },
+    minQty: {
+      type: Number,
+      min: 1,
+      default: 1,
+    },
     specs: {
       type: String,
       trim: true,

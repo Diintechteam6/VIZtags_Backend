@@ -12,6 +12,7 @@ router.patch('/admins/:id', superAdminController.updateAdmin);
 router.delete('/admins/:id', superAdminController.deleteAdmin);
 router.post('/admins/:id/impersonate', superAdminController.impersonateAdmin);
 router.get('/clients', superAdminController.listClients);
+router.get('/clients/:id/analytics', superAdminController.getClientAnalytics);
 router.post('/clients', superAdminController.createClient);
 router.patch('/clients/:id', superAdminController.updateClient);
 router.patch('/clients/:id/status', superAdminController.updateClientStatus);

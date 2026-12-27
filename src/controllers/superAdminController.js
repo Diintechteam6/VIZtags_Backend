@@ -9,6 +9,12 @@ const PlatformSettings = require('../models/PlatformSettings');
 const StoreOrder = require('../models/StoreOrder');
 const StoreProduct = require('../models/StoreProduct');
 const StoreCategory = require('../models/StoreCategory');
+const ScanSession = require('../models/ScanSession');
+const ScanRecord = require('../models/ScanRecord');
+const InventoryTransaction = require('../models/InventoryTransaction');
+const Invoice = require('../models/Invoice');
+const PrintJob = require('../models/PrintJob');
+const mongoose = require('mongoose');
 const { ensureStoreCatalogSeeded, ensureStoreCategoriesSeeded } = require('../utils/seedStoreCatalog');
 const { uploadImageToR2 } = require('../services/r2Storage');
 const { logAudit } = require('../utils/auditLogger');
@@ -348,7 +354,7 @@ exports.listStoreProducts = async (req, res, next) => {
 // POST /api/v1/superadmin/store-products
 exports.createStoreProduct = async (req, res, next) => {
   try {
-    const { name, category = 'RFID Tags', unitLabel = '1 Unit', price, mrp = 0, specs = '', image = '', isActive = true } = req.body;
+    const { name, category = 'RFID Tags', unitLabel = '1 Unit', price, mrp = 0, minQty = 1, specs = '', image = '', isActive = true } = req.body;
     if (!name || price === undefined) {
       return res.status(400).json({ success: false, message: 'Product name and price are required' });
     }
@@ -361,6 +367,7 @@ exports.createStoreProduct = async (req, res, next) => {
       unitLabel: String(unitLabel || '1 Unit').trim(),
       price: Math.max(0, Number(price) || 0),
       mrp: Math.max(0, Number(mrp) || 0),
+      minQty: Math.max(1, Number(minQty) || 1),
       specs: String(specs || '').trim(),
       image: storedImage,
       isActive: Boolean(isActive),
@@ -377,12 +384,13 @@ exports.updateStoreProduct = async (req, res, next) => {
     const product = await StoreProduct.findById(req.params.id);
     if (!product) return res.status(404).json({ success: false, message: 'Store product not found' });
 
-    const { name, category, unitLabel, price, mrp, specs, image, isActive } = req.body;
+    const { name, category, unitLabel, price, mrp, minQty, specs, image, isActive } = req.body;
     if (name !== undefined) product.name = String(name).trim();
     if (category !== undefined) product.category = category;
     if (unitLabel !== undefined) product.unitLabel = String(unitLabel).trim();
     if (price !== undefined) product.price = Math.max(0, Number(price) || 0);
     if (mrp !== undefined) product.mrp = Math.max(0, Number(mrp) || 0);
+    if (minQty !== undefined) product.minQty = Math.max(1, Number(minQty) || 1);
     if (specs !== undefined) product.specs = String(specs).trim();
     if (isActive !== undefined) product.isActive = Boolean(isActive);
     if (image !== undefined) {
@@ -473,6 +481,70 @@ exports.deleteStoreCategory = async (req, res, next) => {
     const deleted = await StoreCategory.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ success: false, message: 'Store category not found' });
     res.json({ success: true, message: 'Store category deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/clients/:id/analytics
+exports.getClientAnalytics = async (req, res, next) => {
+  try {
+    const clientId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(clientId)) {
+      return res.status(400).json({ success: false, message: 'Invalid client ID' });
+    }
+    const objId = new mongoose.Types.ObjectId(clientId);
+
+    const [
+      scanSessionsCount,
+      totalTagsScanned,
+      productsCount,
+      totalTagsCount,
+      activeTagsCount,
+      invoicesAgg,
+      printJobsCount,
+      stockInCount,
+      stockOutCount,
+      recentSessions,
+      recentActivity,
+    ] = await Promise.all([
+      ScanSession.countDocuments({ clientId: objId }),
+      ScanRecord.countDocuments({ clientId: objId }),
+      Product.countDocuments({ clientId: objId, isActive: true }),
+      RfidTag.countDocuments({ clientId: objId }),
+      RfidTag.countDocuments({ clientId: objId, status: 'active' }),
+      Invoice.aggregate([
+        { $match: { clientId: objId } },
+        { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$grandTotal' } } },
+      ]),
+      PrintJob.countDocuments({ clientId: objId }),
+      InventoryTransaction.countDocuments({ clientId: objId, type: 'stock_in' }),
+      InventoryTransaction.countDocuments({ clientId: objId, type: { $in: ['stock_out', 'checkout'] } }),
+      ScanSession.find({ clientId: objId }).sort({ createdAt: -1 }).limit(10).lean(),
+      AuditLog.find({ clientId: objId })
+        .sort({ createdAt: -1 })
+        .limit(25)
+        .populate('userId', 'name role')
+        .lean(),
+    ]);
+
+    res.json({
+      success: true,
+      analytics: {
+        scanSessionsCount,
+        totalTagsScanned,
+        productsCount,
+        totalTagsCount,
+        activeTagsCount,
+        billsCount: invoicesAgg[0]?.count || 0,
+        totalRevenue: invoicesAgg[0]?.revenue || 0,
+        printJobsCount,
+        stockInCount,
+        stockOutCount,
+        recentSessions,
+        recentActivity,
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -993,7 +1065,7 @@ exports.listStoreProducts = async (req, res, next) => {
 // POST /api/v1/superadmin/store-products
 exports.createStoreProduct = async (req, res, next) => {
   try {
-    const { name, category = 'RFID Tags', unitLabel = '1 Unit', price, mrp = 0, specs = '', image = '', isActive = true } = req.body;
+    const { name, category = 'RFID Tags', unitLabel = '1 Unit', price, mrp = 0, minQty = 1, specs = '', image = '', isActive = true } = req.body;
     if (!name || price === undefined) {
       return res.status(400).json({ success: false, message: 'Product name and price are required' });
     }
@@ -1006,6 +1078,7 @@ exports.createStoreProduct = async (req, res, next) => {
       unitLabel: String(unitLabel || '1 Unit').trim(),
       price: Math.max(0, Number(price) || 0),
       mrp: Math.max(0, Number(mrp) || 0),
+      minQty: Math.max(1, Number(minQty) || 1),
       specs: String(specs || '').trim(),
       image: storedImage,
       isActive: Boolean(isActive),
@@ -1022,12 +1095,13 @@ exports.updateStoreProduct = async (req, res, next) => {
     const product = await StoreProduct.findById(req.params.id);
     if (!product) return res.status(404).json({ success: false, message: 'Store product not found' });
 
-    const { name, category, unitLabel, price, mrp, specs, image, isActive } = req.body;
+    const { name, category, unitLabel, price, mrp, minQty, specs, image, isActive } = req.body;
     if (name !== undefined) product.name = String(name).trim();
     if (category !== undefined) product.category = category;
     if (unitLabel !== undefined) product.unitLabel = String(unitLabel).trim();
     if (price !== undefined) product.price = Math.max(0, Number(price) || 0);
     if (mrp !== undefined) product.mrp = Math.max(0, Number(mrp) || 0);
+    if (minQty !== undefined) product.minQty = Math.max(1, Number(minQty) || 1);
     if (specs !== undefined) product.specs = String(specs).trim();
     if (isActive !== undefined) product.isActive = Boolean(isActive);
     if (image !== undefined) {
@@ -1118,6 +1192,70 @@ exports.deleteStoreCategory = async (req, res, next) => {
     const deleted = await StoreCategory.findByIdAndDelete(req.params.id);
     if (!deleted) return res.status(404).json({ success: false, message: 'Store category not found' });
     res.json({ success: true, message: 'Store category deleted' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/v1/superadmin/clients/:id/analytics
+exports.getClientAnalytics = async (req, res, next) => {
+  try {
+    const clientId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(clientId)) {
+      return res.status(400).json({ success: false, message: 'Invalid client ID' });
+    }
+    const objId = new mongoose.Types.ObjectId(clientId);
+
+    const [
+      scanSessionsCount,
+      totalTagsScanned,
+      productsCount,
+      totalTagsCount,
+      activeTagsCount,
+      invoicesAgg,
+      printJobsCount,
+      stockInCount,
+      stockOutCount,
+      recentSessions,
+      recentActivity,
+    ] = await Promise.all([
+      ScanSession.countDocuments({ clientId: objId }),
+      ScanRecord.countDocuments({ clientId: objId }),
+      Product.countDocuments({ clientId: objId, isActive: true }),
+      RfidTag.countDocuments({ clientId: objId }),
+      RfidTag.countDocuments({ clientId: objId, status: 'active' }),
+      Invoice.aggregate([
+        { $match: { clientId: objId } },
+        { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$grandTotal' } } },
+      ]),
+      PrintJob.countDocuments({ clientId: objId }),
+      InventoryTransaction.countDocuments({ clientId: objId, type: 'stock_in' }),
+      InventoryTransaction.countDocuments({ clientId: objId, type: { $in: ['stock_out', 'checkout'] } }),
+      ScanSession.find({ clientId: objId }).sort({ createdAt: -1 }).limit(10).lean(),
+      AuditLog.find({ clientId: objId })
+        .sort({ createdAt: -1 })
+        .limit(25)
+        .populate('userId', 'name role')
+        .lean(),
+    ]);
+
+    res.json({
+      success: true,
+      analytics: {
+        scanSessionsCount,
+        totalTagsScanned,
+        productsCount,
+        totalTagsCount,
+        activeTagsCount,
+        billsCount: invoicesAgg[0]?.count || 0,
+        totalRevenue: invoicesAgg[0]?.revenue || 0,
+        printJobsCount,
+        stockInCount,
+        stockOutCount,
+        recentSessions,
+        recentActivity,
+      },
+    });
   } catch (error) {
     next(error);
   }
