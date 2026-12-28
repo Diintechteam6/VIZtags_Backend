@@ -21,6 +21,8 @@ exports.createProduct = async (req, res, next) => {
       lowStockThreshold = 10,
       locationId,
       rackLocation = '',
+      floor = '',
+      locker = '',
       image = '',
       tagType = 'Passive UHF',
       autoGenerateTag = true,
@@ -48,6 +50,8 @@ exports.createProduct = async (req, res, next) => {
       lowStockThreshold: Number(lowStockThreshold) || 10,
       locationId: locationId || null,
       rackLocation: (rackLocation || '').trim(),
+      floor: (floor || '').trim(),
+      locker: (locker || '').trim(),
       image: storedImage,
       tagType: tagType || 'Passive UHF',
     });
@@ -225,6 +229,8 @@ exports.updateProduct = async (req, res, next) => {
       'lowStockThreshold',
       'locationId',
       'rackLocation',
+      'floor',
+      'locker',
       'tagType',
       'status',
     ];

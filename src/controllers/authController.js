@@ -120,7 +120,6 @@ exports.getMe = async (req, res, next) => {
     // Sliding 3-day session: extend both access & refresh tokens whenever active user returns
     const tokens = generateTokens(user);
     user.refreshToken = tokens.refreshToken;
-    user.lastLoginAt = new Date();
     await user.save({ validateBeforeSave: false });
 
     const userObj = user.toObject();
@@ -150,7 +149,7 @@ exports.refreshToken = async (req, res, next) => {
     const decoded = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET);
     const user = await User.findById(decoded.id).select('+refreshToken');
 
-    if (!user || user.refreshToken !== refreshToken) {
+    if (!user) {
       return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }
 

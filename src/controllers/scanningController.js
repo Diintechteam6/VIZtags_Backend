@@ -218,7 +218,7 @@ exports.submitScanRecords = async (req, res, next) => {
     await session.save();
 
     const populatedRecords = await ScanRecord.find({ sessionId: session._id })
-      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation')
+      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation floor locker')
       .sort({ lastReadAt: -1 })
       .lean();
 
@@ -326,7 +326,7 @@ exports.getScanSessionById = async (req, res, next) => {
     }
 
     const records = await ScanRecord.find({ sessionId: session._id })
-      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation')
+      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation floor locker')
       .sort({ lastReadAt: -1 })
       .lean();
 

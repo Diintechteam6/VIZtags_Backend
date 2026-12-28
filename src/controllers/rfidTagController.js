@@ -138,7 +138,7 @@ exports.getTags = async (req, res, next) => {
     if (search) filter.EPC = { $regex: search.trim(), $options: 'i' };
 
     const query = RfidTag.find(filter)
-      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation image')
+      .populate('productId', 'productName SKU totalQuantity sellingPrice rackLocation floor locker image')
       .sort({ createdAt: -1 });
 
     if (page && limit) {
@@ -172,7 +172,7 @@ exports.lookupByEpc = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'epc query parameter is required' });
     }
     const tag = await RfidTag.findOne({ clientId: req.clientId, EPC: epc })
-      .populate('productId', 'productName SKU sellingPrice totalQuantity rackLocation image');
+      .populate('productId', 'productName SKU sellingPrice totalQuantity rackLocation floor locker image');
     if (!tag) {
       return res.status(404).json({ success: false, message: `RFID Tag ${epc} not found in your store` });
     }

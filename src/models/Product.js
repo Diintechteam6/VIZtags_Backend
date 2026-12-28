@@ -88,6 +88,16 @@ const productSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    floor: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    locker: {
+      type: String,
+      trim: true,
+      default: '',
+    },
     image: {
       type: String,
       default: '',
