@@ -22,12 +22,12 @@ const generateTokens = (user) => {
   const accessToken = jwt.sign(
     { id: user._id, role: user.role, clientId: user.clientId },
     process.env.JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRE || '1d' }
+    { expiresIn: process.env.JWT_EXPIRE || '3d' }
   );
   const refreshToken = jwt.sign(
     { id: user._id },
     process.env.JWT_REFRESH_SECRET,
-    { expiresIn: process.env.JWT_REFRESH_EXPIRE || '7d' }
+    { expiresIn: process.env.JWT_REFRESH_EXPIRE || '3d' }
   );
   return { accessToken, refreshToken };
 };
@@ -113,10 +113,27 @@ exports.getMe = async (req, res, next) => {
       .populate('clientId', 'businessName ownerName email phone address city businessType status multiLocationEnabled settings')
       .populate('assignedClients', 'businessName ownerName email city businessType status');
 
-    const userObj = user ? user.toObject() : null;
-    if (userObj) await mergeAdminCityClients(userObj);
+    if (!user) {
+      return res.status(401).json({ success: false, message: 'User not found' });
+    }
 
-    res.json({ success: true, user: userObj });
+    // Sliding 3-day session: extend both access & refresh tokens whenever active user returns
+    const tokens = generateTokens(user);
+    user.refreshToken = tokens.refreshToken;
+    user.lastLoginAt = new Date();
+    await user.save({ validateBeforeSave: false });
+
+    const userObj = user.toObject();
+    delete userObj.password;
+    delete userObj.refreshToken;
+    await mergeAdminCityClients(userObj);
+
+    res.json({
+      success: true,
+      user: userObj,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+    });
   } catch (error) {
     next(error);
   }

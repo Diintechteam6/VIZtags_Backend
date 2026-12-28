@@ -671,7 +671,15 @@ exports.getStoreOrders = async (req, res, next) => {
 
 exports.createStoreOrder = async (req, res, next) => {
   try {
-    const { items = [], deliveryAddress = '', phone = '', notes = '' } = req.body;
+    const {
+      items = [],
+      deliveryAddress = '',
+      phone = '',
+      notes = '',
+      gstPercent = 18,
+      paymentMethod = 'COD',
+      paymentDetails = null,
+    } = req.body;
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ success: false, message: 'Please add at least one item to your order' });
     }
@@ -697,7 +705,12 @@ exports.createStoreOrder = async (req, res, next) => {
       };
     });
 
-    const totalAmount = cleanItems.reduce((sum, it) => sum + it.subtotal, 0);
+    const subtotal = cleanItems.reduce((sum, it) => sum + it.subtotal, 0);
+    const cleanGst = Math.min(28, Math.max(0, Number.isFinite(Number(gstPercent)) ? Number(gstPercent) : 18));
+    const gstAmount = Number(((subtotal * cleanGst) / 100).toFixed(2));
+    const totalAmount = Number((subtotal + gstAmount).toFixed(2));
+    const allowedMethods = ['COD', 'UPI', 'Net Banking'];
+    const finalPaymentMethod = allowedMethods.includes(paymentMethod) ? paymentMethod : 'COD';
     const orderNumber = `ORD-${Date.now().toString().slice(-6)}`;
 
     const order = await StoreOrder.create({
@@ -709,8 +722,12 @@ exports.createStoreOrder = async (req, res, next) => {
       deliveryAddress: finalAddress,
       notes: String(notes || '').trim(),
       items: cleanItems,
+      subtotal,
+      gstPercent: cleanGst,
+      gstAmount,
       totalAmount,
-      paymentMethod: 'COD',
+      paymentMethod: finalPaymentMethod,
+      paymentDetails: finalPaymentMethod === 'COD' ? null : paymentDetails,
       status: 'pending',
     });
 
@@ -720,7 +737,15 @@ exports.createStoreOrder = async (req, res, next) => {
       action: 'CREATE_STORE_ORDER',
       module: 'store',
       entityId: order._id,
-      details: { orderNumber, totalAmount, itemCount: cleanItems.length, paymentMethod: 'COD' },
+      details: {
+        orderNumber,
+        subtotal,
+        gstPercent: cleanGst,
+        gstAmount,
+        totalAmount,
+        itemCount: cleanItems.length,
+        paymentMethod: finalPaymentMethod,
+      },
     });
 
     res.status(201).json({ success: true, order });

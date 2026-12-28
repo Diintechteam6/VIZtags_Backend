@@ -147,7 +147,7 @@ async function testReaderConnection(reader) {
       };
     }
   }
-
+ 
   // USB / Serial / Bluetooth / SDK readers connect via local device service / client bridge
   return {
     connected: true,

@@ -37,11 +37,18 @@ const storeOrderSchema = new mongoose.Schema(
     deliveryAddress: { type: String, required: true },
     notes: { type: String, default: '' },
     items: [storeOrderItemSchema],
+    subtotal: { type: Number, default: 0, min: 0 },
+    gstPercent: { type: Number, default: 18, min: 0 },
+    gstAmount: { type: Number, default: 0, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
     paymentMethod: {
       type: String,
-      enum: ['COD'],
+      enum: ['COD', 'UPI', 'Net Banking'],
       default: 'COD',
+    },
+    paymentDetails: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
     },
     status: {
       type: String,
