@@ -300,17 +300,60 @@ exports.getAllStoreOrders = async (req, res, next) => {
 // PATCH /api/v1/superadmin/store-orders/:id/status
 exports.updateSuperAdminStoreOrderStatus = async (req, res, next) => {
   try {
-    const { status, adminNote = '' } = req.body;
-    if (!['accepted', 'rejected', 'completed'].includes(status)) {
-      return res.status(400).json({ success: false, message: 'Invalid status. Use accepted, rejected, or completed.' });
+    const { status, adminNote = '', courierName = '', trackingNumber = '', estimatedDelivery } = req.body;
+    if (!['accepted', 'shipped', 'rejected', 'completed'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid status. Use accepted, shipped, rejected, or completed.',
+      });
     }
     const order = await StoreOrder.findById(req.params.id);
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
 
+    const now = new Date();
     order.status = status;
     if (adminNote !== undefined) order.adminNote = String(adminNote).trim();
+    if (courierName) order.courierName = String(courierName).trim();
+    if (trackingNumber) order.trackingNumber = String(trackingNumber).trim();
+    if (estimatedDelivery) {
+      const parsedEst = new Date(estimatedDelivery);
+      if (!Number.isNaN(parsedEst.getTime())) order.estimatedDelivery = parsedEst;
+    }
     order.processedBy = req.user._id;
-    order.processedAt = new Date();
+    order.processedAt = now;
+    if (status === 'accepted' && !order.acceptedAt) order.acceptedAt = now;
+    if (status === 'shipped') {
+      if (!order.acceptedAt) order.acceptedAt = now;
+      order.shippedAt = now;
+    }
+    if (status === 'completed') {
+      if (!order.acceptedAt) order.acceptedAt = now;
+      if (!order.shippedAt) order.shippedAt = now;
+      order.deliveredAt = now;
+    }
+
+    const titleMap = {
+      accepted: 'Order Accepted',
+      shipped: 'Shipped / Dispatched',
+      completed: 'Delivered',
+      rejected: 'Order Rejected',
+    };
+    const defaultNoteMap = {
+      accepted: 'Confirmed by Super Admin',
+      shipped: order.trackingNumber
+        ? `Dispatched via ${order.courierName || 'Courier'} (Tracking: ${order.trackingNumber})`
+        : 'Dispatched from VizTags Warehouse',
+      completed: 'Order delivered to shop',
+      rejected: 'Cancelled by Super Admin',
+    };
+    order.trackingHistory = order.trackingHistory || [];
+    order.trackingHistory.push({
+      status,
+      title: titleMap[status] || status,
+      note: order.adminNote || defaultNoteMap[status] || '',
+      timestamp: now,
+      updatedByName: 'Super Admin',
+    });
     await order.save();
 
     await Notification.create({
@@ -507,6 +550,8 @@ exports.getClientAnalytics = async (req, res, next) => {
       stockOutCount,
       recentSessions,
       recentActivity,
+      loginHistory,
+      clientUsers,
     ] = await Promise.all([
       ScanSession.countDocuments({ clientId: objId }),
       ScanRecord.countDocuments({ clientId: objId }),
@@ -523,10 +568,21 @@ exports.getClientAnalytics = async (req, res, next) => {
       ScanSession.find({ clientId: objId }).sort({ createdAt: -1 }).limit(10).lean(),
       AuditLog.find({ clientId: objId })
         .sort({ createdAt: -1 })
-        .limit(25)
+        .limit(50)
         .populate('userId', 'name role')
         .lean(),
+      AuditLog.find({ clientId: objId, action: { $in: ['LOGIN', 'LOGOUT'] } })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .populate('userId', 'name email role')
+        .lean(),
+      User.find({ clientId: objId }).select('name email role lastLoginAt').lean(),
     ]);
+
+    const lastLoginAt =
+      loginHistory.find((l) => l.action === 'LOGIN')?.createdAt ||
+      clientUsers.map((u) => u.lastLoginAt).filter(Boolean).sort((a, b) => new Date(b) - new Date(a))[0] ||
+      null;
 
     res.json({
       success: true,
@@ -543,6 +599,8 @@ exports.getClientAnalytics = async (req, res, next) => {
         stockOutCount,
         recentSessions,
         recentActivity,
+        loginHistory,
+        lastLoginAt,
       },
     });
   } catch (error) {
@@ -918,6 +976,93 @@ exports.markNotificationRead = async (req, res, next) => {
   }
 };
 
+// PATCH /api/v1/superadmin/notifications/:id/ticket-status
+exports.updateTicketStatus = async (req, res, next) => {
+  try {
+    const { status, note = '' } = req.body;
+    if (!['accepted', 'in_progress', 'resolved', 'rejected'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid ticket status.' });
+    }
+
+    const notification = await Notification.findById(req.params.id);
+    if (!notification) return res.status(404).json({ success: false, message: 'Ticket not found' });
+
+    const now = new Date();
+    const titleMap = {
+      accepted: 'Complaint Accepted',
+      in_progress: 'Work In Progress',
+      resolved: 'Complaint Resolved',
+      rejected: 'Complaint Closed / Rejected',
+    };
+    const defaultNoteMap = {
+      accepted: 'Reviewed and accepted by Super Admin',
+      in_progress: 'Support team is working on this issue',
+      resolved: 'Issue has been resolved',
+      rejected: 'Closed by Super Admin',
+    };
+
+    const entry = {
+      status,
+      title: titleMap[status],
+      note: String(note || '').trim() || defaultNoteMap[status],
+      timestamp: now,
+      updatedByName: req.user.name || 'Super Admin',
+    };
+
+    const filter = notification.ticketId
+      ? { ticketId: notification.ticketId, type: 'support_request' }
+      : { clientId: notification.clientId, title: notification.title, type: 'support_request' };
+
+    const matchingDocs = await Notification.find(filter);
+    for (const doc of matchingDocs) {
+      if (!doc.ticketHistory || doc.ticketHistory.length === 0) {
+        doc.ticketHistory = [
+          {
+            status: 'submitted',
+            title: 'Complaint Submitted',
+            note: 'Ticket raised to support team',
+            timestamp: doc.createdAt || now,
+            updatedByName: doc.senderName || 'Client',
+          },
+        ];
+      }
+      doc.ticketStatus = status;
+      doc.isRead = true;
+      if (status === 'accepted' && !doc.acceptedAt) doc.acceptedAt = now;
+      if (status === 'in_progress') {
+        if (!doc.acceptedAt) doc.acceptedAt = now;
+        doc.inProgressAt = now;
+      }
+      if (status === 'resolved') {
+        if (!doc.acceptedAt) doc.acceptedAt = now;
+        doc.resolvedAt = now;
+      }
+      if (status === 'rejected') doc.rejectedAt = now;
+      if (note) doc.resolutionNote = String(note).trim();
+      doc.ticketHistory.push(entry);
+      await doc.save();
+    }
+
+    if (notification.clientId) {
+      await Notification.create({
+        clientId: notification.clientId,
+        type: 'system',
+        targetRole: 'client',
+        title: `${titleMap[status]}: ${notification.title}`,
+        message: entry.note,
+        senderId: req.user._id,
+        senderName: req.user.name || 'Super Admin',
+        senderRole: 'superadmin',
+      });
+    }
+
+    const updated = await Notification.findById(notification._id);
+    res.json({ success: true, notification: updated });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // DELETE /api/v1/superadmin/clients/:id
 exports.deleteClient = async (req, res, next) => {
   try {
@@ -1011,17 +1156,60 @@ exports.getAllStoreOrders = async (req, res, next) => {
 // PATCH /api/v1/superadmin/store-orders/:id/status
 exports.updateSuperAdminStoreOrderStatus = async (req, res, next) => {
   try {
-    const { status, adminNote = '' } = req.body;
-    if (!['accepted', 'rejected', 'completed'].includes(status)) {
-      return res.status(400).json({ success: false, message: 'Invalid status. Use accepted, rejected, or completed.' });
+    const { status, adminNote = '', courierName = '', trackingNumber = '', estimatedDelivery } = req.body;
+    if (!['accepted', 'shipped', 'rejected', 'completed'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid status. Use accepted, shipped, rejected, or completed.',
+      });
     }
     const order = await StoreOrder.findById(req.params.id);
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
 
+    const now = new Date();
     order.status = status;
     if (adminNote !== undefined) order.adminNote = String(adminNote).trim();
+    if (courierName) order.courierName = String(courierName).trim();
+    if (trackingNumber) order.trackingNumber = String(trackingNumber).trim();
+    if (estimatedDelivery) {
+      const parsedEst = new Date(estimatedDelivery);
+      if (!Number.isNaN(parsedEst.getTime())) order.estimatedDelivery = parsedEst;
+    }
     order.processedBy = req.user._id;
-    order.processedAt = new Date();
+    order.processedAt = now;
+    if (status === 'accepted' && !order.acceptedAt) order.acceptedAt = now;
+    if (status === 'shipped') {
+      if (!order.acceptedAt) order.acceptedAt = now;
+      order.shippedAt = now;
+    }
+    if (status === 'completed') {
+      if (!order.acceptedAt) order.acceptedAt = now;
+      if (!order.shippedAt) order.shippedAt = now;
+      order.deliveredAt = now;
+    }
+
+    const titleMap = {
+      accepted: 'Order Accepted',
+      shipped: 'Shipped / Dispatched',
+      completed: 'Delivered',
+      rejected: 'Order Rejected',
+    };
+    const defaultNoteMap = {
+      accepted: 'Confirmed by Super Admin',
+      shipped: order.trackingNumber
+        ? `Dispatched via ${order.courierName || 'Courier'} (Tracking: ${order.trackingNumber})`
+        : 'Dispatched from VizTags Warehouse',
+      completed: 'Order delivered to shop',
+      rejected: 'Cancelled by Super Admin',
+    };
+    order.trackingHistory = order.trackingHistory || [];
+    order.trackingHistory.push({
+      status,
+      title: titleMap[status] || status,
+      note: order.adminNote || defaultNoteMap[status] || '',
+      timestamp: now,
+      updatedByName: 'Super Admin',
+    });
     await order.save();
 
     await Notification.create({
@@ -1218,6 +1406,8 @@ exports.getClientAnalytics = async (req, res, next) => {
       stockOutCount,
       recentSessions,
       recentActivity,
+      loginHistory,
+      clientUsers,
     ] = await Promise.all([
       ScanSession.countDocuments({ clientId: objId }),
       ScanRecord.countDocuments({ clientId: objId }),
@@ -1234,10 +1424,21 @@ exports.getClientAnalytics = async (req, res, next) => {
       ScanSession.find({ clientId: objId }).sort({ createdAt: -1 }).limit(10).lean(),
       AuditLog.find({ clientId: objId })
         .sort({ createdAt: -1 })
-        .limit(25)
+        .limit(50)
         .populate('userId', 'name role')
         .lean(),
+      AuditLog.find({ clientId: objId, action: { $in: ['LOGIN', 'LOGOUT'] } })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .populate('userId', 'name email role')
+        .lean(),
+      User.find({ clientId: objId }).select('name email role lastLoginAt').lean(),
     ]);
+
+    const lastLoginAt =
+      loginHistory.find((l) => l.action === 'LOGIN')?.createdAt ||
+      clientUsers.map((u) => u.lastLoginAt).filter(Boolean).sort((a, b) => new Date(b) - new Date(a))[0] ||
+      null;
 
     res.json({
       success: true,
@@ -1254,6 +1455,8 @@ exports.getClientAnalytics = async (req, res, next) => {
         stockOutCount,
         recentSessions,
         recentActivity,
+        loginHistory,
+        lastLoginAt,
       },
     });
   } catch (error) {

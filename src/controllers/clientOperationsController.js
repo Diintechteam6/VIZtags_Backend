@@ -323,6 +323,15 @@ exports.sendSupportRequest = async (req, res, next) => {
     const cleanTitle = title.trim();
     const ticketTitle = `[${ticketId}] ${category ? `${category.trim()} — ` : ''}${cleanTitle}`;
     const senderName = client?.businessName || req.user.name || 'Client';
+    const initialHistory = [
+      {
+        status: 'submitted',
+        title: 'Complaint Submitted',
+        note: 'Ticket raised to support team',
+        timestamp: new Date(),
+        updatedByName: senderName,
+      },
+    ];
 
     const docs = [];
     if (recipient === 'both' || recipient === 'superadmin' || (recipient === 'admin' && !targetAdminId)) {
@@ -337,6 +346,9 @@ exports.sendSupportRequest = async (req, res, next) => {
           senderId: req.user._id,
           senderName,
           senderRole: 'client',
+          ticketId,
+          ticketStatus: 'submitted',
+          ticketHistory: initialHistory,
         })
       );
     }
@@ -353,6 +365,9 @@ exports.sendSupportRequest = async (req, res, next) => {
           senderId: req.user._id,
           senderName,
           senderRole: 'client',
+          ticketId,
+          ticketStatus: 'submitted',
+          ticketHistory: initialHistory,
         })
       );
     }
@@ -400,6 +415,75 @@ exports.getClientAuditLogs = async (req, res, next) => {
 };
 
 // Checkout & Billing
+exports.lookupCustomer = async (req, res, next) => {
+  try {
+    const rawPhone = String(req.query.phone || '').trim();
+    const digits = rawPhone.replace(/\D/g, '');
+
+    if (digits.length < 10) {
+      return res.json({ success: true, found: false, customer: null, visits: [] });
+    }
+
+    const tail = digits.slice(-10);
+    const escapedTail = tail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const invoices = await Invoice.find({
+      clientId: req.clientId,
+      customerPhone: new RegExp(`${escapedTail}$`, 'i'),
+    })
+      .sort({ createdAt: -1 })
+      .lean();
+
+    if (invoices.length === 0) {
+      return res.json({ success: true, found: false, customer: null, visits: [] });
+    }
+
+    const completedInvoices = invoices.filter((inv) => inv.status === 'completed');
+    const totalSpent = completedInvoices.reduce((s, inv) => s + Number(inv.grandTotal ?? inv.totalAmount ?? 0), 0);
+    const totalDiscountGiven = completedInvoices.reduce((s, inv) => s + Number(inv.discount || 0), 0);
+    const latest = invoices[0];
+
+    const visits = invoices.map((inv) => {
+      const d = new Date(inv.createdAt);
+      return {
+        _id: inv._id,
+        invoiceNumber: inv.invoiceNumber,
+        createdAt: inv.createdAt,
+        year: d.getFullYear(),
+        month: d.toLocaleString('en-IN', { month: 'short' }),
+        dayName: d.toLocaleString('en-IN', { weekday: 'short' }),
+        items: (inv.items || []).map((it) => ({
+          productName: it.productName,
+          quantity: it.quantity,
+          totalPrice: it.totalPrice,
+        })),
+        subtotal: inv.subtotal || 0,
+        discount: inv.discount || 0,
+        gstAmount: inv.gstAmount || 0,
+        totalAmount: inv.grandTotal ?? inv.totalAmount ?? 0,
+        paymentMethod: inv.paymentMethod || 'Cash',
+        status: inv.status,
+      };
+    });
+
+    res.json({
+      success: true,
+      found: true,
+      customer: {
+        name: latest.customerName || rawName || 'Walk-in Customer',
+        phone: latest.customerPhone || rawPhone,
+        totalVisits: invoices.length,
+        totalSpent,
+        totalDiscountGiven,
+        lastVisitAt: invoices[0].createdAt,
+        firstVisitAt: invoices[invoices.length - 1].createdAt,
+      },
+      visits,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 exports.getInvoices = async (req, res, next) => {
   try {
     const invoices = await Invoice.find({ clientId: req.clientId })
@@ -713,6 +797,9 @@ exports.createStoreOrder = async (req, res, next) => {
     const finalPaymentMethod = allowedMethods.includes(paymentMethod) ? paymentMethod : 'COD';
     const orderNumber = `ORD-${Date.now().toString().slice(-6)}`;
 
+    const now = new Date();
+    const estimatedDelivery = new Date(now.getTime() + 4 * 24 * 60 * 60 * 1000);
+
     const order = await StoreOrder.create({
       orderNumber,
       clientId: req.clientId,
@@ -729,6 +816,16 @@ exports.createStoreOrder = async (req, res, next) => {
       paymentMethod: finalPaymentMethod,
       paymentDetails: finalPaymentMethod === 'COD' ? null : paymentDetails,
       status: 'pending',
+      estimatedDelivery,
+      trackingHistory: [
+        {
+          status: 'pending',
+          title: 'Order Placed',
+          note: `Placed via ${finalPaymentMethod} • Expected delivery in 3–5 business days`,
+          timestamp: now,
+          updatedByName: client?.businessName || req.user.name || 'Client',
+        },
+      ],
     });
 
     await logAudit({

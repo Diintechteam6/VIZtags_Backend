@@ -62,6 +62,21 @@ const storeOrderSchema = new mongoose.Schema(
       default: null,
     },
     processedAt: { type: Date, default: null },
+    acceptedAt: { type: Date, default: null },
+    shippedAt: { type: Date, default: null },
+    deliveredAt: { type: Date, default: null },
+    estimatedDelivery: { type: Date, default: null },
+    courierName: { type: String, default: '' },
+    trackingNumber: { type: String, default: '' },
+    trackingHistory: [
+      {
+        status: { type: String, required: true },
+        title: { type: String, required: true },
+        note: { type: String, default: '' },
+        timestamp: { type: Date, default: Date.now },
+        updatedByName: { type: String, default: '' },
+      },
+    ],
   },
   { timestamps: true }
 );

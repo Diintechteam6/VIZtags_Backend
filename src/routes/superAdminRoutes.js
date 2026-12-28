@@ -24,6 +24,7 @@ router.get('/audit-logs', superAdminController.getSystemAuditLogs);
 router.get('/notifications', superAdminController.getNotifications);
 router.post('/notifications', superAdminController.sendNotification);
 router.patch('/notifications/:id/read', superAdminController.markNotificationRead);
+router.patch('/notifications/:id/ticket-status', superAdminController.updateTicketStatus);
 router.get('/store-orders', superAdminController.getAllStoreOrders);
 router.patch('/store-orders/:id/status', superAdminController.updateSuperAdminStoreOrderStatus);
 router.get('/store-products', superAdminController.listStoreProducts);

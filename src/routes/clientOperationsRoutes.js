@@ -25,6 +25,7 @@ router.delete('/notifications/:id', clientOps.deleteNotification);
 
 router.get('/audit-logs', clientOps.getClientAuditLogs);
 
+router.get('/checkout/customer-lookup', clientOps.lookupCustomer);
 router.get('/checkout/invoices', clientOps.getInvoices);
 router.post('/checkout', clientOps.createCheckoutInvoice);
 router.post('/checkout/invoices/:id/return', clientOps.returnInvoice);

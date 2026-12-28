@@ -424,6 +424,97 @@ exports.markNotificationRead = async (req, res, next) => {
   }
 };
 
+// PATCH /api/v1/admin/notifications/:id/ticket-status
+exports.updateTicketStatus = async (req, res, next) => {
+  try {
+    const { status, note = '' } = req.body;
+    if (!['accepted', 'in_progress', 'resolved', 'rejected'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid ticket status.' });
+    }
+
+    const notification = await Notification.findOne({
+      _id: req.params.id,
+      targetRole: 'admin',
+      userId: req.user._id,
+    });
+    if (!notification) return res.status(404).json({ success: false, message: 'Ticket not found' });
+
+    const now = new Date();
+    const titleMap = {
+      accepted: 'Complaint Accepted',
+      in_progress: 'Work In Progress',
+      resolved: 'Complaint Resolved',
+      rejected: 'Complaint Closed / Rejected',
+    };
+    const defaultNoteMap = {
+      accepted: 'Reviewed and accepted by Area Admin',
+      in_progress: 'Support team is working on this issue',
+      resolved: 'Issue has been resolved',
+      rejected: 'Closed by Area Admin',
+    };
+
+    const entry = {
+      status,
+      title: titleMap[status],
+      note: String(note || '').trim() || defaultNoteMap[status],
+      timestamp: now,
+      updatedByName: req.user.name || 'Admin',
+    };
+
+    const filter = notification.ticketId
+      ? { ticketId: notification.ticketId, type: 'support_request' }
+      : { clientId: notification.clientId, title: notification.title, type: 'support_request' };
+
+    const matchingDocs = await Notification.find(filter);
+    for (const doc of matchingDocs) {
+      if (!doc.ticketHistory || doc.ticketHistory.length === 0) {
+        doc.ticketHistory = [
+          {
+            status: 'submitted',
+            title: 'Complaint Submitted',
+            note: 'Ticket raised to support team',
+            timestamp: doc.createdAt || now,
+            updatedByName: doc.senderName || 'Client',
+          },
+        ];
+      }
+      doc.ticketStatus = status;
+      doc.isRead = true;
+      if (status === 'accepted' && !doc.acceptedAt) doc.acceptedAt = now;
+      if (status === 'in_progress') {
+        if (!doc.acceptedAt) doc.acceptedAt = now;
+        doc.inProgressAt = now;
+      }
+      if (status === 'resolved') {
+        if (!doc.acceptedAt) doc.acceptedAt = now;
+        doc.resolvedAt = now;
+      }
+      if (status === 'rejected') doc.rejectedAt = now;
+      if (note) doc.resolutionNote = String(note).trim();
+      doc.ticketHistory.push(entry);
+      await doc.save();
+    }
+
+    if (notification.clientId) {
+      await Notification.create({
+        clientId: notification.clientId,
+        type: 'system',
+        targetRole: 'client',
+        title: `${titleMap[status]}: ${notification.title}`,
+        message: entry.note,
+        senderId: req.user._id,
+        senderName: `${req.user.name || 'Admin'} (Admin)`,
+        senderRole: 'admin',
+      });
+    }
+
+    const updated = await Notification.findById(notification._id);
+    res.json({ success: true, notification: updated });
+  } catch (error) {
+    next(error);
+  }
+};
+
 // GET /api/v1/admin/store-orders
 exports.getAdminStoreOrders = async (req, res, next) => {
   try {
@@ -441,9 +532,12 @@ exports.getAdminStoreOrders = async (req, res, next) => {
 // PATCH /api/v1/admin/store-orders/:id/status
 exports.updateAdminStoreOrderStatus = async (req, res, next) => {
   try {
-    const { status, adminNote = '' } = req.body;
-    if (!['accepted', 'rejected'].includes(status)) {
-      return res.status(400).json({ success: false, message: 'Invalid status. Admin can only accept or reject orders.' });
+    const { status, adminNote = '', courierName, trackingNumber, estimatedDelivery } = req.body;
+    if (!['accepted', 'shipped', 'rejected', 'completed'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid status. Use accepted, shipped, rejected, or completed.',
+      });
     }
     const assignedIds = await getAdminClientIds(req.user);
     const order = await StoreOrder.findById(req.params.id);
@@ -452,12 +546,50 @@ exports.updateAdminStoreOrderStatus = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Forbidden: Order does not belong to your area clients' });
     }
 
+    const now = new Date();
     order.status = status;
     if (adminNote !== undefined) order.adminNote = String(adminNote).trim();
+    if (courierName !== undefined) order.courierName = String(courierName).trim();
+    if (trackingNumber !== undefined) order.trackingNumber = String(trackingNumber).trim();
+    if (estimatedDelivery) order.estimatedDelivery = new Date(estimatedDelivery);
     order.processedBy = req.user._id;
-    order.processedAt = new Date();
+    order.processedAt = now;
+    if (status === 'accepted' && !order.acceptedAt) order.acceptedAt = now;
+    if (status === 'shipped') {
+      if (!order.acceptedAt) order.acceptedAt = now;
+      order.shippedAt = now;
+    }
+    if (status === 'completed') {
+      if (!order.acceptedAt) order.acceptedAt = now;
+      order.deliveredAt = now;
+    }
+
+    const titleMap = {
+      accepted: 'Order Accepted',
+      shipped: 'Order Shipped',
+      completed: 'Order Delivered',
+      rejected: 'Order Rejected',
+    };
+    const defaultNoteMap = {
+      accepted: 'Confirmed by Area Admin',
+      shipped: order.courierName
+        ? `Dispatched via ${order.courierName}${order.trackingNumber ? ` (Tracking: ${order.trackingNumber})` : ''}`
+        : 'Dispatched from warehouse',
+      completed: 'Order delivered to client',
+      rejected: 'Cancelled by Area Admin',
+    };
+
+    order.trackingHistory = order.trackingHistory || [];
+    order.trackingHistory.push({
+      status,
+      title: titleMap[status],
+      note: order.adminNote || defaultNoteMap[status],
+      timestamp: now,
+      updatedByName: `${req.user.name} (Admin)`,
+    });
     await order.save();
 
+    const statusLabel = status === 'completed' ? 'Delivered' : status.charAt(0).toUpperCase() + status.slice(1);
     await Notification.create({
       clientId: order.clientId,
       type: 'store_order',
@@ -465,8 +597,8 @@ exports.updateAdminStoreOrderStatus = async (req, res, next) => {
       senderId: req.user._id,
       senderName: `${req.user.name} (Admin)`,
       senderRole: 'admin',
-      title: `Store Order ${order.orderNumber} ${status.charAt(0).toUpperCase() + status.slice(1)}`,
-      message: `Your order ${order.orderNumber} (₹${order.totalAmount.toLocaleString('en-IN')}) has been ${status}.${order.adminNote ? ` Note: ${order.adminNote}` : ''}`,
+      title: `Store Order ${order.orderNumber} ${statusLabel}`,
+      message: `Your order ${order.orderNumber} (₹${order.totalAmount.toLocaleString('en-IN')}) has been ${statusLabel.toLowerCase()}.${order.trackingNumber ? ` Tracking: ${order.trackingNumber}.` : ''}${order.adminNote ? ` Note: ${order.adminNote}` : ''}`,
       entityId: order._id,
     });
 

@@ -54,6 +54,48 @@ const notificationSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    ticketId: {
+      type: String,
+      default: '',
+      index: true,
+    },
+    ticketStatus: {
+      type: String,
+      enum: ['submitted', 'accepted', 'in_progress', 'resolved', 'rejected'],
+      default: 'submitted',
+    },
+    acceptedAt: {
+      type: Date,
+      default: null,
+    },
+    inProgressAt: {
+      type: Date,
+      default: null,
+    },
+    resolvedAt: {
+      type: Date,
+      default: null,
+    },
+    rejectedAt: {
+      type: Date,
+      default: null,
+    },
+    resolutionNote: {
+      type: String,
+      default: '',
+    },
+    ticketHistory: {
+      type: [
+        {
+          status: { type: String, required: true },
+          title: { type: String, required: true },
+          note: { type: String, default: '' },
+          timestamp: { type: Date, default: Date.now },
+          updatedByName: { type: String, default: '' },
+        },
+      ],
+      default: [],
+    },
   },
   { timestamps: { createdAt: true, updatedAt: false } }
 );
