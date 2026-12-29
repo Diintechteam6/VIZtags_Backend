@@ -8,6 +8,7 @@ router.use(protect, resolveTenant);
 router.get('/', inventoryController.getInventorySummary);
 router.post('/stock-in', inventoryController.stockIn);
 router.post('/stock-out', inventoryController.stockOut);
+router.post('/stock-out/scan', inventoryController.validateStockOutScan);
 router.post('/adjustment', inventoryController.adjustStock);
 router.post('/return', inventoryController.returnOrExchangeStock);
 router.post('/mark-status', inventoryController.markDamagedOrMissing);

@@ -555,7 +555,7 @@ exports.getClientAnalytics = async (req, res, next) => {
     ] = await Promise.all([
       ScanSession.countDocuments({ clientId: objId }),
       ScanRecord.countDocuments({ clientId: objId }),
-      Product.countDocuments({ clientId: objId, isActive: true }),
+      Product.countDocuments({ clientId: objId, status: 'active' }),
       RfidTag.countDocuments({ clientId: objId }),
       RfidTag.countDocuments({ clientId: objId, status: 'active' }),
       Invoice.aggregate([
@@ -563,8 +563,14 @@ exports.getClientAnalytics = async (req, res, next) => {
         { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$grandTotal' } } },
       ]),
       PrintJob.countDocuments({ clientId: objId }),
-      InventoryTransaction.countDocuments({ clientId: objId, type: 'stock_in' }),
-      InventoryTransaction.countDocuments({ clientId: objId, type: { $in: ['stock_out', 'checkout'] } }),
+      InventoryTransaction.aggregate([
+        { $match: { clientId: objId, transactionType: 'stock_in' } },
+        { $group: { _id: null, qty: { $sum: '$quantity' } } },
+      ]),
+      InventoryTransaction.aggregate([
+        { $match: { clientId: objId, transactionType: { $in: ['sale', 'stock_out'] } } },
+        { $group: { _id: null, qty: { $sum: '$quantity' } } },
+      ]),
       ScanSession.find({ clientId: objId }).sort({ createdAt: -1 }).limit(10).lean(),
       AuditLog.find({ clientId: objId })
         .sort({ createdAt: -1 })
@@ -595,8 +601,8 @@ exports.getClientAnalytics = async (req, res, next) => {
         billsCount: invoicesAgg[0]?.count || 0,
         totalRevenue: invoicesAgg[0]?.revenue || 0,
         printJobsCount,
-        stockInCount,
-        stockOutCount,
+        stockInCount: stockInCount[0]?.qty || 0,
+        stockOutCount: stockOutCount[0]?.qty || 0,
         recentSessions,
         recentActivity,
         loginHistory,
@@ -1411,7 +1417,7 @@ exports.getClientAnalytics = async (req, res, next) => {
     ] = await Promise.all([
       ScanSession.countDocuments({ clientId: objId }),
       ScanRecord.countDocuments({ clientId: objId }),
-      Product.countDocuments({ clientId: objId, isActive: true }),
+      Product.countDocuments({ clientId: objId, status: 'active' }),
       RfidTag.countDocuments({ clientId: objId }),
       RfidTag.countDocuments({ clientId: objId, status: 'active' }),
       Invoice.aggregate([
@@ -1419,8 +1425,14 @@ exports.getClientAnalytics = async (req, res, next) => {
         { $group: { _id: null, count: { $sum: 1 }, revenue: { $sum: '$grandTotal' } } },
       ]),
       PrintJob.countDocuments({ clientId: objId }),
-      InventoryTransaction.countDocuments({ clientId: objId, type: 'stock_in' }),
-      InventoryTransaction.countDocuments({ clientId: objId, type: { $in: ['stock_out', 'checkout'] } }),
+      InventoryTransaction.aggregate([
+        { $match: { clientId: objId, transactionType: 'stock_in' } },
+        { $group: { _id: null, qty: { $sum: '$quantity' } } },
+      ]),
+      InventoryTransaction.aggregate([
+        { $match: { clientId: objId, transactionType: { $in: ['sale', 'stock_out'] } } },
+        { $group: { _id: null, qty: { $sum: '$quantity' } } },
+      ]),
       ScanSession.find({ clientId: objId }).sort({ createdAt: -1 }).limit(10).lean(),
       AuditLog.find({ clientId: objId })
         .sort({ createdAt: -1 })
@@ -1451,8 +1463,8 @@ exports.getClientAnalytics = async (req, res, next) => {
         billsCount: invoicesAgg[0]?.count || 0,
         totalRevenue: invoicesAgg[0]?.revenue || 0,
         printJobsCount,
-        stockInCount,
-        stockOutCount,
+        stockInCount: stockInCount[0]?.qty || 0,
+        stockOutCount: stockOutCount[0]?.qty || 0,
         recentSessions,
         recentActivity,
         loginHistory,
