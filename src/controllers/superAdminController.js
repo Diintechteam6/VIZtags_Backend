@@ -552,6 +552,9 @@ exports.getClientAnalytics = async (req, res, next) => {
       recentActivity,
       loginHistory,
       clientUsers,
+      products,
+      recentTags,
+      recentInvoices,
     ] = await Promise.all([
       ScanSession.countDocuments({ clientId: objId }),
       ScanRecord.countDocuments({ clientId: objId }),
@@ -583,6 +586,21 @@ exports.getClientAnalytics = async (req, res, next) => {
         .populate('userId', 'name email role')
         .lean(),
       User.find({ clientId: objId }).select('name email role lastLoginAt').lean(),
+      Product.find({ clientId: objId, status: 'active' })
+        .populate('categoryId', 'categoryName')
+        .populate('subCategoryId', 'categoryName')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      RfidTag.find({ clientId: objId })
+        .populate('productId', 'productName SKU')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      Invoice.find({ clientId: objId })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
     ]);
 
     const lastLoginAt =
@@ -607,6 +625,9 @@ exports.getClientAnalytics = async (req, res, next) => {
         recentActivity,
         loginHistory,
         lastLoginAt,
+        products,
+        recentTags,
+        recentInvoices,
       },
     });
   } catch (error) {
@@ -1414,6 +1435,9 @@ exports.getClientAnalytics = async (req, res, next) => {
       recentActivity,
       loginHistory,
       clientUsers,
+      products,
+      recentTags,
+      recentInvoices,
     ] = await Promise.all([
       ScanSession.countDocuments({ clientId: objId }),
       ScanRecord.countDocuments({ clientId: objId }),
@@ -1445,6 +1469,21 @@ exports.getClientAnalytics = async (req, res, next) => {
         .populate('userId', 'name email role')
         .lean(),
       User.find({ clientId: objId }).select('name email role lastLoginAt').lean(),
+      Product.find({ clientId: objId, status: 'active' })
+        .populate('categoryId', 'categoryName')
+        .populate('subCategoryId', 'categoryName')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      RfidTag.find({ clientId: objId })
+        .populate('productId', 'productName SKU')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean(),
+      Invoice.find({ clientId: objId })
+        .sort({ createdAt: -1 })
+        .limit(30)
+        .lean(),
     ]);
 
     const lastLoginAt =
@@ -1469,6 +1508,9 @@ exports.getClientAnalytics = async (req, res, next) => {
         recentActivity,
         loginHistory,
         lastLoginAt,
+        products,
+        recentTags,
+        recentInvoices,
       },
     });
   } catch (error) {
